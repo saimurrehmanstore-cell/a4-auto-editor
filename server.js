@@ -1,5 +1,9 @@
-// A4 Auto Editor — zero-dependency Node server (built-in modules only)
+// A4 Auto Editor V2 — zero-dependency Node server (built-in modules only)
 // Upload video + ONE text prompt -> advanced automatic edit rendered with FFmpeg.
+// V2 adds: TEMPLATES system (one-tap full edits), visible EFFECT toggles that
+// really change the render (3D effects, glitch/RGB split pulses, film grain,
+// vignette, light flash, shake, spread-out reveal, move forward/back, pan,
+// velocity speed-ramp), per-SFX toggles, and an extended prompt parser.
 // Pipeline: OpenMontage-style prompt->plan, HyperFrames/Remotion-style motion
 // graphics (animated title, eased zoom/pan/scale "auto curves"), 3D cuts
 // (segment + xfade zoom/radial/squeeze), generated sound effects (whoosh /
@@ -17,6 +21,7 @@ const TMP = path.join(ROOT, 'data', 'tmp');
 for (const d of [UPLOADS, OUTPUTS, TMP]) fs.mkdirSync(d, { recursive: true });
 const PORT = process.env.PORT || 3000;
 const MAX_UPLOAD = 500 * 1024 * 1024;
+const VERSION = '2.0';
 
 const FONT_CANDIDATES = [
   '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
@@ -28,7 +33,7 @@ const FONT = FONT_CANDIDATES.find(f => { try { return fs.existsSync(f); } catch 
 let FFMPEG_OK = false;
 execFile('ffmpeg', ['-version'], e => { FFMPEG_OK = !e; });
 
-// ---------------- Prompt -> Edit Plan ----------------
+// ---------------- Presets (V1, kept working) ----------------
 const PRESETS = {
   cinematic:      { label: 'Cinematic',        text: 'cinematic color grade, fade in out, zoom, auto curves smooth, big title' },
   '3d-zoom':      { label: '3D Zoom',          text: '3d zoom punch in, zoom on face, auto curves snappy, sharpen, sound effects whoosh' },
@@ -39,21 +44,120 @@ const PRESETS = {
   'advanced-pro': { label: 'Advanced Pro',     text: 'advanced pro, cinematic, 3d zoom, auto curves smooth, 3d cut hard cut at 3 seconds, sound effects whoosh riser bass hit, flash shake, sharpen, big title, hook in first 2 seconds, fade in out, speed ramp' },
 };
 
+// ---------------- Templates (V2) ----------------
+// One-tap ready edits: a template applies its full settings (preset + effects
+// + toggles + curve + sfx) at once. `prompt` feeds extra keywords to the
+// parser; `settings` are explicit overrides applied after keyword parsing.
+const TEMPLATES = [
+  { id: 'ultra-3d-horror', name: 'Ultra 3D Horror', icon: '👹',
+    description: 'Maximum horror: 3D zoom, RGB glitch pulses, film grain, dark vignette, flash + shake, 3D cut, bass hit & riser.',
+    preset: 'clown-horror',
+    prompt: 'ultra horror, 3d zoom, glitch rgb, grain, vignette, flash, shake, hard cut at 3 seconds, 3d cut, sound effects whoosh riser bass hit, big title',
+    settings: { curve: 'snappy', autoCurves: true, motion: 'forward', fx3d: true, glitch: true, grain: true, vignette: true, flash: true, shake: true, threeDCut: true, sfx: true, sfxWhoosh: true, sfxHit: true, sfxRiser: true } },
+  { id: 'clown-horror', name: 'Clown Horror Hook', icon: '🤡',
+    description: 'Scary clown hook in the first 2 seconds, hard 3D cut at 3s, bass hit, flash + shake.',
+    preset: 'clown-horror',
+    prompt: 'horror hook in first 2 seconds, hard cut at 3 seconds, 3d cut, zoom on face, big title, sound effects whoosh bass hit, flash shake',
+    settings: { curve: 'snappy', autoCurves: true, motion: 'forward', fx3d: true, glitch: false, grain: false, vignette: true, flash: true, shake: true, threeDCut: true, sfx: true, sfxWhoosh: true, sfxHit: true, sfxRiser: false } },
+  { id: 'phone-3d', name: 'Phone 3D Showcase', icon: '📱',
+    description: 'Phone/product 3D showcase: slow rotate + perspective zoom, clean grade, whoosh + hit SFX.',
+    preset: 'phone-3d',
+    prompt: 'phone product showcase, slow 3d rotate perspective zoom, clean grade, animated product title, sound effects whoosh hit, fade in out',
+    settings: { curve: 'cinematic', autoCurves: true, fx3d: true, glitch: false, grain: false, vignette: false, flash: false, shake: false, threeDCut: false, sfx: true, sfxWhoosh: true, sfxHit: true, sfxRiser: false } },
+  { id: 'spread-out-reveal', name: 'Spread Out Reveal', icon: '🌌',
+    description: 'Starts tight and close, then spreads out to the full wide frame on a smooth auto curve. Cinematic + whoosh.',
+    preset: 'cinematic',
+    prompt: 'spread out reveal, cinematic, auto curves smooth, big title, sound effects whoosh, fade in out',
+    settings: { curve: 'smooth', autoCurves: true, motion: 'spread', fx3d: true, glitch: false, grain: false, vignette: true, flash: false, shake: false, threeDCut: false, sfx: true, sfxWhoosh: true, sfxHit: false, sfxRiser: false } },
+  { id: 'glitch-rgb', name: 'Glitch RGB', icon: '📺',
+    description: 'RGB-split glitch pulses, film grain and a snappy zoom — broken-signal energy.',
+    preset: 'gaming',
+    prompt: 'glitch rgb split, grain, 3d zoom, shake, sound effects whoosh bass hit, auto curves snappy, big title',
+    settings: { curve: 'snappy', autoCurves: true, motion: 'forward', fx3d: true, glitch: true, grain: true, vignette: false, flash: false, shake: true, threeDCut: false, sfx: true, sfxWhoosh: true, sfxHit: true, sfxRiser: false } },
+  { id: 'cinematic-ultra', name: 'Cinematic Ultra', icon: '🎬',
+    description: 'Film look pushed further: cinematic grade, grain, vignette and a slow cinematic-curve zoom.',
+    preset: 'cinematic',
+    prompt: 'cinematic, grain, vignette, 3d zoom, auto curves cinematic, big title, fade in out, sound effects whoosh',
+    settings: { curve: 'cinematic', autoCurves: true, motion: 'forward', fx3d: true, glitch: false, grain: true, vignette: true, flash: false, shake: false, threeDCut: false, sfx: true, sfxWhoosh: true, sfxHit: false, sfxRiser: false } },
+  { id: 'gaming-rage', name: 'Gaming Rage', icon: '🎮',
+    description: 'Fast pace, glitch hits, shake, flash, 3D cut and full SFX — montage rage energy.',
+    preset: 'gaming',
+    prompt: 'gaming montage, fast, glitch, shake, flash, hard cut at 3 seconds, 3d cut, big title, sound effects whoosh riser bass hit',
+    settings: { curve: 'snappy', autoCurves: true, motion: 'forward', fx3d: true, glitch: true, grain: false, vignette: false, flash: true, shake: true, threeDCut: true, speed: 'fast', sfx: true, sfxWhoosh: true, sfxHit: true, sfxRiser: true } },
+  { id: 'velocity-ramp', name: 'Velocity / Speed Ramp', icon: '⚡',
+    description: 'Velocity edit: normal speed → fast punch → normal, with snappy-curve zoom and whoosh + hit.',
+    preset: 'gaming',
+    prompt: 'velocity speed ramp, 3d zoom, auto curves snappy, sharpen, sound effects whoosh bass hit, big title',
+    settings: { curve: 'snappy', autoCurves: true, motion: 'forward', fx3d: true, glitch: false, grain: false, vignette: false, flash: false, shake: false, threeDCut: false, speed: 'ramp', sfx: true, sfxWhoosh: true, sfxHit: true, sfxRiser: false } },
+];
+const EFFECTS = ['3d-effects', 'glitch-rgb', 'film-grain', 'vignette', 'light-flash', 'shake',
+  'spread-out', 'move-forward', 'move-back', 'pan-left', 'pan-right', 'auto-curves', '3d-cut',
+  'sfx-whoosh', 'sfx-bass-hit', 'sfx-riser', 'speed-ramp', 'animated-title'];
+const MOTIONS = ['none', 'forward', 'back', 'spread', 'pan-left', 'pan-right'];
+const MOTION_STEPS = {
+  forward: 'Move Forward: 3D zoom push-in',
+  back: 'Move Back: zoom-out reveal (ends wide)',
+  spread: 'Spread Out: starts tight/close, spreads out to the full frame with an auto curve',
+  'pan-left': 'Pan Left across the frame (zoomed pan)',
+  'pan-right': 'Pan Right across the frame (zoomed pan)',
+};
+
+function setSpeed(plan, s) {
+  plan.slowMo = s === 'slow'; plan.fast = s === 'fast'; plan.speedRamp = s === 'ramp';
+}
+function applySettings(plan, s) {
+  if (!s) return;
+  if (s.curve) plan.curve = s.curve;
+  if (s.autoCurves !== undefined) plan.autoCurves = !!s.autoCurves;
+  if (s.motion && MOTIONS.includes(s.motion)) { plan.motion = s.motion; if (s.motion !== 'none') plan.zoom = true; }
+  if (s.fx3d === false) { plan.zoom = false; plan.zoom3d = false; plan.rotate3d = false; plan.motion = 'none'; }
+  if (s.glitch !== undefined) plan.glitch = !!s.glitch;
+  if (s.grain !== undefined) plan.grain = !!s.grain;
+  if (s.vignette !== undefined) plan.vignette = !!s.vignette;
+  if (s.flash !== undefined) plan.flash = !!s.flash;
+  if (s.shake !== undefined) plan.shake = !!s.shake;
+  if (s.threeDCut !== undefined) { plan.threeDCut = !!s.threeDCut; if (plan.threeDCut && plan.hardCutAt === null) plan.hardCutAt = 3; }
+  if (s.speed && ['normal', 'slow', 'fast', 'ramp'].includes(s.speed)) setSpeed(plan, s.speed);
+  if (s.sfx !== undefined) plan.sfx = !!s.sfx;
+  if (s.sfxWhoosh !== undefined) plan.sfxWhoosh = !!s.sfxWhoosh;
+  if (s.sfxHit !== undefined) plan.sfxHit = !!s.sfxHit;
+  if (s.sfxRiser !== undefined) plan.sfxRiser = !!s.sfxRiser;
+  if (plan.sfxWhoosh || plan.sfxHit || plan.sfxRiser) plan.sfx = true;
+}
+function findTemplate(id) { return TEMPLATES.find(t => t.id === id) || null; }
+function findTemplateInText(p) {
+  return TEMPLATES.find(t => p.includes(t.id) || p.includes(t.name.toLowerCase())) || null;
+}
+
+// ---------------- Prompt -> Edit Plan ----------------
 function parsePrompt(rawPrompt, preset, opts = {}) {
-  let text = (rawPrompt || '').trim();
-  const presetDef = preset && PRESETS[preset];
+  const raw = (rawPrompt || '').trim();
+  const pRaw = raw.toLowerCase();
+  // Template: explicit (opts/UI) wins, else detect "template <name>" / name in prompt
+  let template = (opts.template && findTemplate(opts.template)) || null;
+  if (!template) { const tm = pRaw.match(/template[:\s]+([a-z0-9\- ]{3,40})/); if (tm) template = TEMPLATES.find(t => tm[1].includes(t.id) || t.name.toLowerCase().split(' ').some(w => w.length > 3 && tm[1].includes(w))) || null; }
+  if (!template) template = findTemplateInText(pRaw);
+  const effPreset = preset || (template && template.preset) || null;
+  const presetDef = effPreset && PRESETS[effPreset];
+  let text = raw;
   if (presetDef) text = (text + ' ' + presetDef.text).trim();
+  if (template) text = (text + ' ' + template.prompt).trim();
   const p = text.toLowerCase();
+
   const plan = {
-    rawPrompt: rawPrompt || '', preset: preset || null, presetLabel: presetDef ? presetDef.label : null,
+    rawPrompt: rawPrompt || '', preset: effPreset || null, presetLabel: presetDef ? presetDef.label : null,
+    template: template ? template.id : null, templateName: template ? template.name : null,
     steps: [], title: null, titleSeconds: 2,
     zoom: false, zoom3d: false, cinematic: false, horror: false, sharpen: false,
-    slowMo: false, fast: false, speedRamp: false, hardCutAt: null, hookFirst2s: false,
+    slowMo: false, fast: false, speedRamp: false, speed: 'normal', hardCutAt: null, hookFirst2s: false,
     captions: false, fades: true, loudnorm: true,
     autoCurves: false, curve: 'smooth',           // smooth | snappy | cinematic
     sfx: false, sfxWhoosh: false, sfxHit: false, sfxRiser: false,
     threeDCut: false, xfade: 'zoomin', flashShake: false,
     rotate3d: false, phoneShowcase: false, advancedPro: false,
+    // V2 effects
+    fx3d: false, glitch: false, grain: false, vignette: false, flash: false, shake: false,
+    motion: 'none', motionAlso: [], ultra: false,
   };
   let m = text.match(/title\s*[:\-]?\s*["'“]([^"'”]+)["'”]/i) || text.match(/["'“]([^"'”]{2,60})["'”]/);
   if (m) plan.title = m[1].trim();
@@ -64,9 +168,9 @@ function parsePrompt(rawPrompt, preset, opts = {}) {
   if (/cinematic|film|movie|clean grade/.test(p)) plan.cinematic = true;
   if (/horror|clown|scary|dark/.test(p)) { plan.horror = true; plan.cinematic = true; }
   if (/hook|first 2/.test(p)) plan.hookFirst2s = true;
-  if (/slow motion|slow-mo/.test(p) || (plan.phoneShowcase && /slow/.test(p))) plan.slowMo = !!/slow motion|slow-mo/.test(p);
+  if (/slow motion|slow-mo/.test(p)) plan.slowMo = true;
   if (/fast|speed up/.test(p) && !plan.slowMo) plan.fast = true;
-  if (/speed ramp|ramp/.test(p)) plan.speedRamp = true;
+  if (/speed ramp|ramp|velocity/.test(p)) plan.speedRamp = true;
   const cut = p.match(/(?:hard )?cut at\s*(\d+(?:\.\d+)?)/);
   if (cut) plan.hardCutAt = parseFloat(cut[1]);
   if (/3d cut|transition/.test(p)) plan.threeDCut = true;
@@ -82,7 +186,7 @@ function parsePrompt(rawPrompt, preset, opts = {}) {
   }
   if (opts.curve && ['smooth', 'snappy', 'cinematic'].includes(opts.curve)) { plan.autoCurves = true; plan.curve = opts.curve; }
   if (opts.autoCurves === false) plan.autoCurves = false;
-  // Sound effects
+  // Sound effects (V1 behaviour)
   if (/sound effect|sfx|whoosh|bass hit|riser/.test(p) || plan.advancedPro) {
     plan.sfx = true;
     plan.sfxWhoosh = /whoosh/.test(p) || plan.advancedPro;
@@ -95,27 +199,72 @@ function parsePrompt(rawPrompt, preset, opts = {}) {
   if (opts.threeDCut === false) plan.threeDCut = false;
   if (/radial/.test(p)) plan.xfade = 'radial';
   if (/squeeze/.test(p)) plan.xfade = 'squeezev';
-  if (/flash|shake/.test(p) || plan.advancedPro) plan.flashShake = true;
+  if (/flash/.test(p) || plan.advancedPro) plan.flash = true;
+  if (/shake/.test(p) || plan.advancedPro) plan.shake = true;
+
+  // ---- V2 keywords ----
+  if (/glitch|rgb/.test(p)) plan.glitch = true;
+  if (/grain|film grain|noise/.test(p)) plan.grain = true;
+  if (/vignette/.test(p)) plan.vignette = true;
+  if (/ultra/.test(p)) { plan.ultra = true; plan.glitch = true; plan.grain = true; plan.vignette = true; }
+  // Motion: earliest keyword in the text wins (user's own words come first)
+  const motionCands = [];
+  const addCand = (re, mo) => { const mm = p.match(re); if (mm) motionCands.push({ i: mm.index, mo }); };
+  addCand(/spread out|spread|reveal/, 'spread');
+  addCand(/move forward|push in|move in/, 'forward');
+  addCand(/move back|pull back|zoom out/, 'back');
+  addCand(/pan left/, 'pan-left');
+  addCand(/pan right/, 'pan-right');
+  if (motionCands.length) {
+    motionCands.sort((a, b) => a.i - b.i);
+    plan.motion = motionCands[0].mo; plan.zoom = true;
+    plan.motionAlso = [...new Set(motionCands.map(c => c.mo))].filter(x => x !== plan.motion);
+  }
+
+  // Template settings override keywords, explicit UI/API opts override template
+  if (template) applySettings(plan, template.settings);
+  applySettings(plan, {
+    curve: undefined, autoCurves: opts.autoCurves, motion: opts.motion, fx3d: opts.fx3d,
+    glitch: opts.glitch, grain: opts.grain, vignette: opts.vignette, flash: opts.flash, shake: opts.shake,
+    threeDCut: opts.threeDCut, speed: opts.speed,
+    sfxWhoosh: opts.sfxWhoosh, sfxHit: opts.sfxHit, sfxRiser: opts.sfxRiser,
+  });
+  if (opts.autoCurves !== undefined) plan.autoCurves = !!opts.autoCurves;
+  if (opts.curve && ['smooth', 'snappy', 'cinematic'].includes(opts.curve)) plan.curve = opts.curve;
+
+  // Finalize derived fields (an explicit motion:"none" from UI/API is respected)
+  if (opts.motion === 'none') plan.motion = 'none';
+  else if (plan.motion === 'none' && plan.zoom) plan.motion = 'forward';
+  plan.fx3d = !!(plan.zoom || plan.rotate3d || plan.motion !== 'none');
+  plan.flashShake = !!(plan.flash && plan.shake);
+  plan.speed = plan.slowMo ? 'slow' : plan.fast ? 'fast' : plan.speedRamp ? 'ramp' : 'normal';
 
   // Human-readable steps (shown to the user)
+  if (plan.template) plan.steps.push(`Template applied: "${plan.templateName}" — one-tap full settings (preset + effects + curve + SFX)`);
   if (plan.title) plan.steps.push(`Animated title "${plan.title}" — entrance in first ${plan.titleSeconds}s (big, bold, boxed)`);
   if (plan.hookFirst2s) plan.steps.push('Hook in first 2 seconds (title + zoom start immediately)');
-  if (plan.zoom) plan.steps.push(plan.zoom3d ? '3D-feel zoom punch-in (zoompan)' : 'Smooth zoom-in (zoompan)');
+  if (plan.motion !== 'none') plan.steps.push(MOTION_STEPS[plan.motion] + (plan.zoom3d ? ' (3D-feel zoompan)' : ' (zoompan)'));
+  else if (plan.zoom) plan.steps.push('Smooth zoom-in (zoompan)');
+  if (plan.motionAlso && plan.motionAlso.length) plan.steps.push(`Also requested: ${plan.motionAlso.join(', ')} (main motion "${plan.motion}" applied)`);
   if (plan.autoCurves) plan.steps.push(`Auto Curves: "${plan.curve}" easing applied to zoom / pan / scale / rotate`);
   if (plan.rotate3d) plan.steps.push('3D-feel rotate + perspective zoom (slow showcase turn)');
   if (plan.threeDCut) plan.steps.push(`3D Cut at ${plan.hardCutAt}s: segment split + xfade "${plan.xfade}" transition (0.5s)`);
   else if (plan.hardCutAt !== null) plan.steps.push(`Hard cut point at ${plan.hardCutAt}s (flash/shake marker)`);
-  if (plan.flashShake) plan.steps.push('Flash + shake impact on the cut');
-  if (plan.speedRamp) plan.steps.push('Speed ramp feel (fast punch near the cut, via speed/curve combo)');
+  if (plan.flash) plan.steps.push('Light flash on the cut');
+  if (plan.shake) plan.steps.push('Shake impact (micro-rotate jitter on the cut)');
+  if (plan.glitch) plan.steps.push('Glitch / RGB split pulses (rgbashift at the cut + every ~2.5s)');
+  if (plan.grain) plan.steps.push('Film grain (animated temporal noise)');
+  if (plan.speedRamp) plan.steps.push('Velocity speed ramp: normal → 2x fast punch (40–70%) → normal');
   if (plan.slowMo) plan.steps.push('Slow motion (0.75x)');
   if (plan.fast) plan.steps.push('Fast pace (1.25x)');
   if (plan.cinematic) plan.steps.push(plan.horror ? 'Dark horror cinematic grade + vignette' : 'Cinematic color grade + vignette');
+  else if (plan.vignette) plan.steps.push('Vignette + dark edges');
   if (plan.phoneShowcase) plan.steps.push('Phone 3D Showcase: clean grade + product title + showcase motion');
   if (plan.sharpen) plan.steps.push('Sharpen / detail enhance');
   if (plan.captions) plan.steps.push('Captions requested (animated title card included; full speech-to-text captions need a transcript — see README)');
   if (plan.sfx) {
     const fx = [plan.sfxWhoosh && 'whoosh at cut', plan.sfxHit && 'bass hit / drop impact at cut', plan.sfxRiser && 'riser before cut'].filter(Boolean).join(', ');
-    plan.steps.push(`Generated Sound Effects (synthesized, no files needed): ${fx}`);
+    if (fx) plan.steps.push(`Generated Sound Effects (synthesized, no files needed): ${fx}`);
   }
   plan.steps.push('Fade in / fade out', 'Audio: loudnorm + SFX mix (SFX track created even if source is silent)', 'Scale/crop to chosen format');
   return plan;
@@ -126,14 +275,34 @@ function escapeDrawtext(s) {
           .replace(/\[/g, '\\[').replace(/\]/g, '\\]').replace(/;/g, '\\;').replace(/,/g, '\\,');
 }
 
-// Easing curves for zoompan z-expression. on = frame number, T = total frames.
-// Returns expression string (commas escaped for filter args).
-function zoomExpr(curve, totalFrames) {
-  const T = Math.max(30, totalFrames);
-  if (!curve) return `min(1+0.35*on/${T}\\,1.35)`; // linear fallback
-  if (curve === 'snappy') return `min(1+0.4*(1-exp(-4*on/${T}))\\,1.4)`;                 // exponential ease-out (snappy start)
-  if (curve === 'cinematic') return `min(1+0.28*(0.5-0.5*cos(PI*on/${T}))\\,1.28)`;      // slow sine ease-in-out, smaller move
-  return `min(1+0.35*(0.5-0.5*cos(PI*on/${T}))\\,1.35)`;                                  // smooth sine ease-in-out
+// Easing progress expression for zoompan. on = frame number, T = total frames.
+// Returns a 0..1 progress value shaped by the selected auto curve.
+function progressExpr(curve, T, useCurves) {
+  if (!useCurves) return `on/${T}`;
+  if (curve === 'snappy') return `(1-exp(-4*on/${T}))`;        // exponential ease-out
+  if (curve === 'cinematic') return `(0.5-0.5*cos(PI*on/${T}))`; // gentle sine ease-in-out
+  return `(0.5-0.5*cos(PI*on/${T}))`;                            // smooth sine ease-in-out
+}
+// Builds the zoompan filter for the plan's motion:
+//  forward = push-in, back = zoom-out reveal, spread = strong zoom-out
+//  reveal (starts close, spreads to full frame), pan-left/right = zoomed pan.
+function zoomFilter(plan, duration, W, H) {
+  const T = Math.max(30, Math.round(duration * 30));
+  const pr = progressExpr(plan.curve, T, plan.autoCurves);
+  let z, x = `iw/2-(iw/zoom/2)`, y = `ih/2-(ih/zoom/2)`;
+  if (plan.motion === 'back') z = `1.42-0.42*${pr}`;
+  else if (plan.motion === 'spread') z = `1.6-0.6*${pr}`;
+  else if (plan.motion === 'pan-left') { z = `1.3`; x = `(iw-iw/zoom)*(1-${pr})`; }
+  else if (plan.motion === 'pan-right') { z = `1.3`; x = `(iw-iw/zoom)*${pr}`; }
+  else z = `1+0.38*${pr}`; // forward
+  return `zoompan=z='${z}':x='${x}':y='${y}':d=1:s=${W}x${H}:fps=30`;
+}
+// Glitch: RGB channel split (rgbashift) enabled in short pulses — at the cut
+// point and every ~2.5s — so the picture "glitches" instead of shifting forever.
+function glitchFilter(cutT) {
+  let en = `lt(mod(t\\,2.5)\\,0.12)`;
+  if (cutT !== null) en += `+between(t\\,${Math.max(0, cutT - 0.05).toFixed(2)}\\,${(cutT + 0.3).toFixed(2)})`;
+  return `rgbashift=rh=14:gh=7:bh=-14:edge=smear:enable='${en}'`;
 }
 
 // ---------------- Multipart (built-in only) ----------------
@@ -220,28 +389,28 @@ async function runJob(job, inputPath) {
     const [W, H] = FORMATS[job.format] || FORMATS['9:16'];
     const duration = Math.min(job.duration, meta.duration || job.duration);
     const plan = job.plan;
-    const speedF = plan.slowMo ? 1.333 : plan.fast ? 0.8 : 1;
-    const effDur = duration * speedF;
     const cutAt = plan.hardCutAt !== null ? Math.min(plan.hardCutAt, duration - 1.6) : null;
     const useCut = plan.threeDCut && cutAt !== null && cutAt > 1 && duration > cutAt + 1.5;
+    const rampActive = !!(plan.speedRamp && !plan.slowMo && !plan.fast && !useCut);
+    const speedF = plan.slowMo ? 1.333 : plan.fast ? 0.8 : rampActive ? 0.85 : 1;
+    const effDur = duration * speedF;
+    const cutT = (cutAt !== null && cutAt > 0) ? parseFloat((cutAt * speedF).toFixed(2)) : null;
+    const rampD1 = (duration * 0.4).toFixed(2), rampD2 = (duration * 0.7).toFixed(2);
 
     // --- SFX first (so main render can mix it; also guarantees an audio track) ---
     let sfxPath = null;
     if (plan.sfx) {
-      try { sfxPath = await makeSfx(plan, cutAt !== null ? cutAt : Math.min(3, effDur / 2), effDur + 1, path.join(TMP, 'sfx-' + job.id + '.wav')); }
+      try { sfxPath = await makeSfx(plan, (cutAt !== null && cutAt > 0) ? cutAt : Math.min(3, effDur / 2), effDur + 1, path.join(TMP, 'sfx-' + job.id + '.wav')); }
       catch (e) { job.sfxError = String(e.message).slice(0, 300); sfxPath = null; }
     }
 
     // --- Video filter chain (common part) ---
     const common = ['fps=30'];
-    const needRoom = plan.zoom || plan.rotate3d;
+    const needRoom = plan.motion !== 'none' || plan.zoom || plan.rotate3d;
     const zw = needRoom ? Math.round(W * 1.6) : W, zh = needRoom ? Math.round(H * 1.6) : H;
     common.push(`scale=${zw}:${zh}:force_original_aspect_ratio=increase`, `crop=${zw}:${zh}`);
-    if (plan.zoom) {
-      const totalFrames = Math.round(duration * 30);
-      common.push(`zoompan=z='${zoomExpr(plan.autoCurves ? plan.curve : null, totalFrames)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=30`);
-    } else if (plan.rotate3d) {
-      common.push(`scale=${W}:${H}`);
+    if (plan.motion !== 'none' || plan.zoom) {
+      common.push(zoomFilter(plan, duration, W, H));
     } else common.push(`scale=${W}:${H}`);
     if (plan.rotate3d) {
       // Slow 3D-feel turn: gentle oscillating rotate on an oversized canvas, then crop back
@@ -250,7 +419,10 @@ async function runJob(job, inputPath) {
     if (plan.slowMo) common.push('setpts=1.333*PTS');
     if (plan.fast) common.push('setpts=0.8*PTS');
     if (plan.cinematic) common.push(plan.horror ? 'eq=contrast=1.25:saturation=0.75:brightness=-0.06' : 'eq=contrast=1.15:saturation=1.25:brightness=0.02', 'vignette=PI/5');
+    else if (plan.vignette) common.push('vignette=PI/5');
     if (plan.sharpen) common.push('unsharp=5:5:1.0:5:5:0.0');
+    if (plan.glitch) common.push(glitchFilter(cutT));
+    if (plan.grain) common.push('noise=alls=12:allf=t');
 
     const post = [];
     if (plan.title) {
@@ -259,14 +431,17 @@ async function runJob(job, inputPath) {
       const size = Math.round(W * 0.075);
       post.push(`drawtext=${fontOpt}text='${t}':fontsize=${size}:fontcolor=white:borderw=3:bordercolor=black:shadowcolor=black@0.6:shadowx=3:shadowy=3:box=1:boxcolor=black@0.35:boxborderw=18:x=(w-text_w)/2:y=h*0.12+20*(1-min(t/0.4\\,1)):enable='between(t\\,0\\,${plan.titleSeconds})'`);
     }
-    if (plan.flashShake && cutAt !== null) {
-      const c = (cutAt * speedF).toFixed(2);
-      post.push(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.75:t=fill:enable='between(t\\,${c}\\,${(parseFloat(c) + 0.09).toFixed(2)})'`);
-      post.push(`rotate=a='if(between(t\\,${c}\\,${(parseFloat(c) + 0.25).toFixed(2)})\\,0.02*sin(40*t)\\,0)':ow=${W}:oh=${H}:c=black`);
+    if (plan.flash) {
+      if (cutT !== null) post.push(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.75:t=fill:enable='between(t\\,${cutT}\\,${(cutT + 0.09).toFixed(2)})'`);
+      else post.push(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.75:t=fill:enable='between(t\\,0\\,0.08)'`);
+    }
+    if (plan.shake) {
+      if (cutT !== null) post.push(`rotate=a='if(between(t\\,${cutT}\\,${(cutT + 0.25).toFixed(2)})\\,0.02*sin(40*t)\\,0)':ow=${W}:oh=${H}:c=black`);
+      else post.push(`rotate=a='0.008*sin(38*t)':ow=${W}:oh=${H}:c=black`);
     }
     post.push('fade=t=in:st=0:d=0.4', `fade=t=out:st=${Math.max(0, effDur - 0.5).toFixed(2)}:d=0.5`, 'format=yuv420p');
 
-    let fc, maps;
+    let fc;
     if (useCut) {
       const c = cutAt, half = 0.25, transDur = 0.5;
       const off = Math.max(0, c + half - transDur);
@@ -275,6 +450,13 @@ async function runJob(job, inputPath) {
            `[sb]trim=start=${(c - half).toFixed(2)},setpts=PTS-STARTPTS[vb2];` +
            `[va][vb2]xfade=transition=${plan.xfade}:duration=${transDur}:offset=${off.toFixed(2)}[vx];` +
            `[vx]${post.join(',')}[vout]`;
+    } else if (rampActive) {
+      // Velocity ramp: 0–40% normal, 40–70% at 2x (setpts 0.5), 70–100% normal
+      fc = `[0:v]${common.join(',')}[vpre];[vpre]split=3[rp1][rp2][rp3];` +
+           `[rp1]trim=end=${rampD1},setpts=PTS-STARTPTS[rs1];` +
+           `[rp2]trim=start=${rampD1}:end=${rampD2},setpts=0.5*(PTS-STARTPTS)[rs2];` +
+           `[rp3]trim=start=${rampD2},setpts=PTS-STARTPTS[rs3];` +
+           `[rs1][rs2][rs3]concat=n=3:v=1:a=0[vmid];[vmid]${post.join(',')}[vout]`;
     } else {
       fc = `[0:v]${[...common, ...post].join(',')}[vout]`;
     }
@@ -282,15 +464,19 @@ async function runJob(job, inputPath) {
     const audioParts = [];
     let audioMap = null;
     if (meta.hasAudio) {
-      const af = []; if (plan.slowMo) af.push('atempo=0.75'); if (plan.fast) af.push('atempo=1.25'); af.push('loudnorm=I=-16:TP=-1.5:LRA=11');
-      audioParts.push(`[0:a]${af.join(',')}[aorig]`);
+      if (rampActive) {
+        audioParts.push(`[0:a]asplit=3[ap1][ap2][ap3];[ap1]atrim=end=${rampD1},asetpts=PTS-STARTPTS[aa1];[ap2]atrim=start=${rampD1}:end=${rampD2},asetpts=PTS-STARTPTS,atempo=2.0[aa2];[ap3]atrim=start=${rampD2},asetpts=PTS-STARTPTS[aa3];[aa1][aa2][aa3]concat=n=3:v=0:a=1,loudnorm=I=-16:TP=-1.5:LRA=11[aorig]`);
+      } else {
+        const af = []; if (plan.slowMo) af.push('atempo=0.75'); if (plan.fast) af.push('atempo=1.25'); af.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+        audioParts.push(`[0:a]${af.join(',')}[aorig]`);
+      }
     }
     if (sfxPath) audioParts.push('[1:a]volume=0.9[asfx]');
     if (meta.hasAudio && sfxPath) { audioParts.push('[aorig][asfx]amix=inputs=2:duration=first:normalize=0[aout]'); audioMap = '[aout]'; }
     else if (meta.hasAudio) { audioMap = '[aorig]'; }
     else if (sfxPath) { audioMap = '[asfx]'; }
     if (audioParts.length) fc += ';' + audioParts.join(';');
-    maps = ['-map', '[vout]']; if (audioMap) maps.push('-map', audioMap);
+    const maps = ['-map', '[vout]']; if (audioMap) maps.push('-map', audioMap);
 
     const outName = `edited-${job.id}.mp4`; const outPath = path.join(OUTPUTS, outName);
     const args = ['-y', '-i', inputPath];
@@ -303,7 +489,7 @@ async function runJob(job, inputPath) {
     const st = fs.statSync(outPath);
     job.status = 'done'; job.output = '/outputs/' + outName; job.outputSize = st.size;
     job.outputMeta = await probe(outPath);
-    job.usedThreeDCut = !!useCut; job.sfxMixed = !!sfxPath;
+    job.usedThreeDCut = !!useCut; job.usedRamp = !!rampActive; job.sfxMixed = !!sfxPath;
   } catch (e) {
     job.status = 'error'; job.error = String(e.message || e).slice(0, 1500);
   }
@@ -311,7 +497,16 @@ async function runJob(job, inputPath) {
 
 // ---------------- HTTP ----------------
 function json(res, code, obj) { const b = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(b) }); res.end(b); }
-const boolField = v => v === undefined ? undefined : (v === 'true' || v === '1' || v === 'on');
+const boolField = v => v === undefined ? undefined : (v === 'true' || v === '1' || v === 'on' || v === true);
+function optsFromFields(f) {
+  return {
+    curve: f.curve || undefined, autoCurves: boolField(f.autoCurves), sfx: boolField(f.sfx), threeDCut: boolField(f.threeDCut),
+    template: f.template || undefined, fx3d: boolField(f.fx3d), glitch: boolField(f.glitch), grain: boolField(f.grain),
+    vignette: boolField(f.vignette), flash: boolField(f.flash), shake: boolField(f.shake),
+    motion: f.motion || undefined, speed: f.speed || undefined,
+    sfxWhoosh: boolField(f.sfxWhoosh), sfxHit: boolField(f.sfxHit), sfxRiser: boolField(f.sfxRiser),
+  };
+}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -319,10 +514,13 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(path.join(ROOT, 'index.html')));
     }
-    if (url.pathname === '/api/health') return json(res, 200, { ok: true, app: 'A4 Auto Editor', ffmpeg: FFMPEG_OK, font: FONT ? path.basename(FONT) : 'default', presets: Object.keys(PRESETS) });
+    if (url.pathname === '/api/health') return json(res, 200, { ok: true, app: 'A4 Auto Editor', version: VERSION, ffmpeg: FFMPEG_OK, font: FONT ? path.basename(FONT) : 'default', presets: Object.keys(PRESETS), templates: TEMPLATES.length, effects: EFFECTS });
+    if (url.pathname === '/api/templates' && req.method === 'GET') {
+      return json(res, 200, { templates: TEMPLATES.map(t => ({ id: t.id, name: t.name, icon: t.icon, description: t.description, preset: t.preset, settings: t.settings })) });
+    }
     if (url.pathname === '/api/plan' && req.method === 'POST') {
       let b = ''; req.on('data', c => b += c); req.on('end', () => { try { const j = JSON.parse(b || '{}');
-        return json(res, 200, { plan: parsePrompt(j.prompt, j.preset, { curve: j.curve, autoCurves: j.autoCurves, sfx: j.sfx, threeDCut: j.threeDCut }) }); }
+        return json(res, 200, { plan: parsePrompt(j.prompt, j.preset, optsFromFields(j)) }); }
         catch { return json(res, 400, { error: 'Bad JSON' }); } });
       return;
     }
@@ -334,9 +532,8 @@ const server = http.createServer(async (req, res) => {
       const id = crypto.randomBytes(6).toString('hex');
       const inputPath = path.join(UPLOADS, id + ext);
       fs.writeFileSync(inputPath, file.data);
-      const opts = { curve: fields.curve || undefined, autoCurves: boolField(fields.autoCurves), sfx: boolField(fields.sfx), threeDCut: boolField(fields.threeDCut) };
-      const plan = parsePrompt(fields.prompt, fields.preset, opts);
-      const job = { id, status: 'queued', plan, prompt: fields.prompt || '', preset: fields.preset || null,
+      const plan = parsePrompt(fields.prompt, fields.preset, optsFromFields(fields));
+      const job = { id, status: 'queued', plan, prompt: fields.prompt || '', preset: fields.preset || null, template: plan.template,
         duration: Math.min(120, Math.max(3, parseFloat(fields.duration) || 20)),
         format: FORMATS[fields.format] ? fields.format : '9:16', createdAt: new Date().toISOString(), output: null, error: null };
       jobs.set(id, job); runJob(job, inputPath);
@@ -353,4 +550,4 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { error: 'Not found' });
   } catch (e) { return json(res, 500, { error: String(e.message || e) }); }
 });
-server.listen(PORT, () => console.log(`A4 Auto Editor listening on ${PORT} (ffmpeg=${FFMPEG_OK}, font=${FONT})`));
+server.listen(PORT, () => console.log(`A4 Auto Editor v${VERSION} listening on ${PORT} (ffmpeg=${FFMPEG_OK}, font=${FONT})`));
