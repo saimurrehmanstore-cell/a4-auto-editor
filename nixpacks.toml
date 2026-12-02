@@ -1,6 +1,6 @@
 [phases.setup]
 nixPkgs = ["nodejs_20"]
-aptPkgs = ["ffmpeg"]
+aptPkgs = ["ffmpeg", "yt-dlp"]
 
 [start]
 cmd = "node server.js"

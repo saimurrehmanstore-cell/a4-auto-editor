@@ -1,19 +1,44 @@
-# A4 Auto Editor — V2 Ultra
+# A4 Auto Editor — V3 Ultra
 
-Upload a video, tap a **template** or flip the **effect switches**, write **one text prompt**, and get an advanced automatically-edited video — Adobe-animation style motion graphics, 3D-feel zoom, auto curves (easing), 3D cuts, glitch visuals, spread-out motion, velocity ramps, and generated sound effects. No paid APIs. Render engine: **FFmpeg**.
+Give a video — **upload it, or paste a YouTube / Google Drive / any video link** — tap a **template** or flip the **effect switches**, write **one text prompt**, and get an advanced automatically-edited video with **auto captions in your chosen font, color and style**. Adobe-animation style motion graphics, 3D-feel zoom, auto curves (easing), 3D cuts, glitch visuals, spread-out motion, velocity ramps, and generated sound effects. No paid APIs required. Render engine: **FFmpeg**.
 
 Inspired by the public GitHub text-to-video editing approach (best ideas mixed together):
 - **OpenMontage-style pipeline** — your prompt is parsed into an *edit plan* (shown to you before/while rendering).
-- **HyperFrames / Remotion-style motion graphics** — animated big title in the first 2 seconds, eased zoom/pan/scale, transitions.
-- **FFmpeg** does the actual rendering on the server.
+- **HyperFrames / Remotion-style motion graphics** — animated big title in the first 2 seconds, eased zoom/pan/scale, word-by-word captions, transitions.
+- **FFmpeg** does the actual rendering on the server; **yt-dlp** fetches link sources.
 
 ## How to use (simple)
-1. **Upload** a video (mp4 / mov / mkv / webm).
+1. **Give a video** — Step 1 has 4 tabs:
+   - **Upload** a file (mp4 / mov / mkv / webm), or
+   - **YouTube Link** — paste a youtube.com / youtu.be link (downloaded at max 720p, max 200MB), or
+   - **Drive Link** — paste a *public* Google Drive **file** link (“Anyone with the link”; folders are not supported), or
+   - **Any Video Link** — a direct public link to a video file (or a page the downloader understands).
+   For links, press **Fetch Video** first (or just press Edit — the server fetches on submit).
 2. **Tap a template** (one tap applies its full settings), and/or flip the **effect switches** ON/OFF — whatever is ON will be in your edit.
-3. Or just write a **prompt**, e.g.
-   `ultra horror, spread out, glitch, big title "7 Miles High", hard cut at 3 seconds, sound effects`
-4. Set duration (default 20s) and format (Vertical 9:16 default, 16:9, 1:1).
-5. Click **Preview Edit Plan** to see what the editor understood, then **Edit My Video** → **Download**.
+3. **Captions** — pick a mode and style (see below).
+4. Or just write a **prompt**, e.g.
+   `ultra horror, spread out, glitch, big title "7 Miles High", hard cut at 3 seconds, sound effects, captions`
+5. Set duration (default 20s) and format (Vertical 9:16 default, 16:9, 1:1).
+6. Click **Preview Edit Plan** to see what the editor understood, then **Edit My Video** → **Download**.
+
+## Video sources (V3)
+| Source | How it works |
+|---|---|
+| Upload | Multipart file upload (as before, max 500MB) |
+| YouTube | `yt-dlp` binary (system install; the server also checks `tools/yt-dlp`). Format: best ≤720p mp4, max 200MB, 120s timeout |
+| Google Drive | File ID is extracted from `file/d/<ID>/`, `open?id=` or `uc?id=` links; downloaded via `uc?export=download`, following Drive's confirm form when it appears. The file must be public — folder links are rejected with a clear message |
+| Direct link | Node https download following redirects; URL must end in a video extension or be a page yt-dlp supports |
+
+Safety: only http/https, **private/local IPs and localhost are blocked** (SSRF guard, re-checked on every redirect and via DNS), 200MB size cap, 120s timeout, and every download is verified with ffprobe — if it is not a real video, the job is rejected with a clean error. (`ALLOW_LOCAL_SOURCE=1` disables the guard for local testing only — never set it in production.)
+
+## Captions (V3 — automatic, styled)
+- **Modes:** Off · **Auto from Title** (the title from your prompt) · **Custom Text** (your own words) · **Speech-to-Text (Whisper API)**.
+- Captions are **word-by-word animated**: the text is split into 3-word chunks that appear one at a time across the first 80% of the video — the chunk on screen is the highlighted one.
+- **Font:** Auto (template picks: Horror → Serif Bold, Gaming → Mono Bold, else Sans Bold) or DejaVu Sans Bold, Liberation Sans Bold, DejaVu Serif Bold, Liberation Serif Bold, DejaVu Mono Bold.
+- **Color:** White, Yellow, Cyan, Neon Green, Horror Red, Pink, Orange.
+- **Style:** Bold Outline · Neon Glow · Box Background · Horror (red + bigger).
+- **Size:** Medium / Large / Extra Large. **Position:** Bottom / Center.
+- **Whisper:** set the server env `OPENAI_API_KEY` and Speech-to-Text mode extracts the audio (16kHz mono wav), transcribes with `whisper-1` (verbose JSON) and burns in timed chunks from the transcript. **If the key is not set, the job does not fail** — it falls back to title captions and the plan says so: “Whisper key not set — used title captions”.
 
 ## Templates (V2 — one-tap ready edits)
 | Template | What it does |
@@ -54,14 +79,17 @@ Templates are also available via `GET /api/templates` (id, name, description, fu
 | ✨ Clean Minimal | Clean grade, title, smooth curves, fades |
 
 ## Prompt keywords
-`ultra, horror, cinematic, glitch, rgb, grain, vignette, spread out, move forward, move back, pan left, pan right, shake, flash, 3d zoom, 3d cut, hard cut at 3 seconds, slow motion, fast, velocity / speed ramp, rotate, perspective, sharpen, sound effects, whoosh, riser, bass hit, auto curves (smooth/snappy/cinematic), template <name>`, and a title in quotes: `big title "My Title"`. When several motions are requested, the earliest one in the prompt is the main motion and the rest are noted in the plan.
+`ultra, horror, cinematic, glitch, rgb, grain, vignette, spread out, move forward, move back, pan left, pan right, shake, flash, 3d zoom, 3d cut, hard cut at 3 seconds, slow motion, fast, velocity / speed ramp, rotate, perspective, sharpen, sound effects, whoosh, riser, bass hit, auto curves (smooth/snappy/cinematic), captions, template <name>`, and a title in quotes: `big title "My Title"`. When several motions are requested, the earliest one in the prompt is the main motion and the rest are noted in the plan.
 
 ## API
-- `GET /api/health` → `{ ok, app, version: "2.0", ffmpeg, font, presets, templates: 8, effects: [...] }`
+- `GET /api/health` → `{ ok, app, version: "3.0", ffmpeg, ytdlp, whisper, font, fonts: [...], sources: ["upload","youtube","drive","direct"], presets, templates: 8, effects: [...] }`
 - `GET /api/templates` → `{ templates: [{ id, name, icon, description, preset, settings }] }`
-- `POST /api/plan` (JSON: `prompt`, `preset`, `template`, effect fields) → parsed edit plan
-- `POST /api/edit` (multipart: `video` file + `prompt`, `preset`, `template`, `duration`, `format`, `curve`, `autoCurves`, `threeDCut`, `motion`, `speed`, and effect booleans `fx3d, glitch, grain, vignette, flash, shake, sfx, sfxWhoosh, sfxHit, sfxRiser`) → `{ jobId, plan }`
-- `GET /api/jobs/:id` → job status / output
+- `GET /api/source-info?url=<link>` → `{ type: youtube|drive|direct|invalid, driveId, isFolder, ytdlp }` (no download — handy for checking a link)
+- `POST /api/fetch` (JSON: `{ url }`) → downloads the link and returns `{ sourceId, filename, originalName, type, size, meta }`
+- `POST /api/plan` (JSON: `prompt`, `preset`, `template`, effect fields, caption fields) → parsed edit plan
+- `POST /api/edit` — multipart (`video` file **or** `sourceId` **or** `sourceUrl` field, plus `prompt`, `preset`, `template`, `duration`, `format`, effect booleans, caption fields) **or** JSON (`{ sourceId | sourceUrl, prompt, ... }`) → `{ jobId, plan }`
+  - Caption fields: `captionMode` (off|title|custom|whisper), `captionText`, `captionFont` (auto|dejavu-sans|liberation-sans|dejavu-serif|liberation-serif|dejavu-mono), `captionColor` (white|yellow|cyan|green|red|pink|orange), `captionStyle` (outline|glow|box|horror), `captionSize` (medium|large|xlarge), `captionPos` (bottom|center)
+- `GET /api/jobs/:id` → job status / output (includes `captionChunks`, `captionNote` when captions were used)
 - `GET /outputs/<file>` → download the edited mp4
 
 ## Run locally
@@ -69,23 +97,22 @@ Templates are also available via `GET /api/templates` (id, name, description, fu
 npm start          # no dependencies to install — Node built-ins only
 # open http://localhost:3000
 ```
-Requires Node ≥ 18 and **FFmpeg + ffprobe on PATH**.
+Requires Node ≥ 18, **FFmpeg + ffprobe on PATH**, and **yt-dlp** for YouTube/page links (`pip install yt-dlp`, your distro package, or the standalone binary as `tools/yt-dlp` — `tools/` is git-ignored). Optional: `OPENAI_API_KEY` env enables Whisper speech-to-text captions.
 
-## Deploy on Railway (important: FFmpeg)
-The app needs FFmpeg in the cloud image. Railway's default Nixpacks Node image may **not** include it. Options:
-- Add a `nixpacks.toml`:
-  ```toml
-  [phases.setup]
-  aptPkgs = ["ffmpeg"]
-  ```
-  (or nixPkgs = ["ffmpeg"]), **or**
-- Use a Dockerfile based on `node:20` with `RUN apt-get update && apt-get install -y ffmpeg fonts-dejavu-core`.
-Check `GET /api/health` after deploy — `ffmpeg` must be `true` and `version` should be `"2.0"`.
+## Deploy on Railway (important: FFmpeg + yt-dlp)
+The app needs FFmpeg (rendering) and yt-dlp (link sources) in the cloud image. The included `nixpacks.toml` installs both:
+```toml
+[phases.setup]
+nixPkgs = ["nodejs_20"]
+aptPkgs = ["ffmpeg", "yt-dlp"]
+```
+The builder must be **Nixpacks** (Railpack Default ignores this file). Check `GET /api/health` after deploy — `ffmpeg` and `ytdlp` must be `true` and `version` should be `"3.0"`. To enable Whisper captions, add the `OPENAI_API_KEY` variable in Railway (never commit it).
 Uploads/outputs are stored on local disk (`uploads/`, `outputs/`) and are **ephemeral** on most cloud hosts — download your edited video promptly; add a volume/object storage for permanence.
 
 ## Limitations (honest)
 - This is **not** Adobe After Effects/Premiere and does not use their templates or true 3D models — "3D" effects are 2.5D (eased zoom/pan/rotate + xfade zoom transitions) rendered by FFmpeg, which is how the free GitHub editors work too.
-- Full speech-to-text **captions** are not generated (no transcription engine / paid API included). The prompt keyword is noted in the plan and the animated title card is rendered; adding Whisper is a future upgrade.
+- **YouTube may refuse downloads from cloud/datacenter IPs** (“Sign in to confirm you're not a bot”) — that is YouTube's bot check, not an app bug; it works from IPs YouTube trusts, or with a cookies-enabled yt-dlp setup (not included). Drive files must be shared publicly; very large Drive files may show a confirm page the app follows once.
+- Whisper captions need a paid OpenAI API key on the server; without it the app uses title/custom captions instead (noted in the plan). Whisper chunk timing follows the transcript segments scaled to the edit's speed.
 - One cut point (the main cut, default 3s) gets the 3D-cut/SFX/flash treatment per render. The velocity ramp is a 3-segment ramp (not per-frame continuous), and it is skipped when a 3D cut is also used.
 - Glitch is applied as timed pulses, not a constant shift (a constant RGB shift looks like a broken file, not an edit).
 - Rendering is CPU-based; long/large videos are slower on small cloud plans. Film grain increases output file size.

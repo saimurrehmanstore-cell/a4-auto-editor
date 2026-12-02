@@ -69,6 +69,16 @@
   .sw input:checked + .tr{background:linear-gradient(90deg,#7c3aed,#ff2a4d);box-shadow:0 0 12px rgba(255,42,77,.55)}
   .sw input:checked + .tr::before{transform:translateX(20px);background:#fff}
 
+  /* ---------- Source tabs ---------- */
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+  .tab{flex:1;min-width:120px;background:#0a0e1a;border:1px solid #33265e;color:#cbd5e1;border-radius:11px;padding:11px 8px;font-size:14px;font-weight:700;cursor:pointer}
+  .tab.active{border-color:#ff2a4d;color:#fff;background:linear-gradient(160deg,#2a1030,#171233);box-shadow:0 0 14px rgba(255,42,77,.35)}
+  #fetchBtn{background:linear-gradient(90deg,#0891b2,#2563eb);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;font-weight:800;cursor:pointer;margin-top:10px}
+  #fetchBtn:disabled{opacity:.5}
+  input[type=url]{width:100%;background:#070a12;border:1px solid #33265e;color:#e8edf5;border-radius:10px;padding:11px;font-size:15px}
+  input[type=url]:focus{outline:2px solid rgba(168,85,247,.6);border-color:#a855f7}
+  @media (max-width:560px){.tab{min-width:44%;font-size:13px}}
+
   #go{width:100%;background:linear-gradient(90deg,#7c3aed,#ff2a4d 55%,#f97316);color:#fff;border:0;border-radius:13px;padding:16px;font-size:18px;font-weight:900;letter-spacing:.03em;cursor:pointer;box-shadow:0 0 26px rgba(255,42,77,.45),0 10px 26px rgba(0,0,0,.55);text-transform:uppercase}
   #go:disabled{opacity:.5}
   #planBtn{width:100%;background:#171233;color:#e9d5ff;border:1px solid #4c1d95;border-radius:12px;padding:12px;font-size:15px;font-weight:700;cursor:pointer;margin-bottom:10px}
@@ -86,16 +96,45 @@
     <div class="hero-inner">
       <h1 data-text="A4 AUTO EDITOR"><span class="a4">A4</span> AUTO EDITOR</h1>
     </div>
-    <p class="tag">Upload a video, tap a <b>template</b> or flip the <b>effect switches</b>, write one prompt — get an <b>ULTRA</b> auto-edit: 3D effects, glitch visuals, spread-out motion, sound effects &amp; animations.</p>
+    <p class="tag">Give a video — <b>upload it, paste a YouTube / Drive / any video link</b> — tap a <b>template</b> or flip the <b>effect switches</b>, write one prompt — get an <b>ULTRA</b> auto-edit: 3D effects, glitch visuals, spread-out motion, sound effects, animations &amp; <b>auto captions in your font &amp; color</b>.</p>
     <div class="badges">
       <span class="badge cyan">3D EFFECTS</span><span class="badge red">HORROR</span><span class="badge">GLITCH RGB</span>
       <span class="badge cyan">SPREAD OUT</span><span class="badge red">VELOCITY</span><span class="badge">AUTO SFX</span>
+      <span class="badge cyan">YOUTUBE / DRIVE LINKS</span><span class="badge">AUTO CAPTIONS</span>
     </div>
   </div>
 
   <div class="card">
-    <div class="step">Step 1 — Upload video</div>
-    <input type="file" id="file" accept="video/*,.mkv">
+    <div class="step">Step 1 — Video source</div>
+    <div class="tabs">
+      <button type="button" class="tab active" data-tab="upload">📤 Upload</button>
+      <button type="button" class="tab" data-tab="youtube">▶️ YouTube Link</button>
+      <button type="button" class="tab" data-tab="drive">📁 Drive Link</button>
+      <button type="button" class="tab" data-tab="link">🔗 Any Video Link</button>
+    </div>
+    <div id="tab-upload">
+      <input type="file" id="file" accept="video/*,.mkv">
+      <p class="hint">Pick a video from your phone/computer (mp4, mov, mkv, webm).</p>
+    </div>
+    <div id="tab-youtube" style="display:none">
+      <label>YouTube video link</label>
+      <input type="url" id="urlYoutube" placeholder="https://www.youtube.com/watch?v=...">
+      <p class="hint">The server downloads it (max 720p, max 200MB) with yt-dlp.</p>
+    </div>
+    <div id="tab-drive" style="display:none">
+      <label>Google Drive public file link</label>
+      <input type="url" id="urlDrive" placeholder="https://drive.google.com/file/d/.../view?usp=sharing">
+      <p class="hint">The file must be shared as “Anyone with the link”. A single file — folders are not supported.</p>
+    </div>
+    <div id="tab-link" style="display:none">
+      <label>Direct video link (mp4 / mov / webm / mkv)</label>
+      <input type="url" id="urlLink" placeholder="https://example.com/video.mp4">
+      <p class="hint">Any public link to a video file — or a page the downloader understands.</p>
+    </div>
+    <div id="linkBox" style="display:none">
+      <button type="button" id="fetchBtn">⬇️ Fetch Video</button>
+      <div id="fetchStatus" class="hint" style="margin-top:8px"></div>
+    </div>
     <div class="row">
       <div><label>Duration (seconds)</label><input type="number" id="duration" value="20" min="3" max="120"></div>
       <div><label>Format</label><select id="format"><option value="9:16" selected>Vertical 9:16 (Reels/TikTok)</option><option value="16:9">Wide 16:9 (YouTube)</option><option value="1:1">Square 1:1</option></select></div>
@@ -148,7 +187,58 @@
   </div>
 
   <div class="card">
-    <div class="step">Step 4 — Your prompt (optional)</div>
+    <div class="step red">Step 4 — Captions (automatic)</div>
+    <div class="row">
+      <div><label>Caption mode</label><select id="captionMode">
+        <option value="off">Off</option>
+        <option value="title" selected>Auto from Title</option>
+        <option value="custom">Custom Text</option>
+        <option value="whisper">Speech-to-Text (Whisper API)</option>
+      </select></div>
+      <div><label>Font</label><select id="captionFont">
+        <option value="auto" selected>Auto Font (style picks it)</option>
+        <option value="dejavu-sans">DejaVu Sans Bold</option>
+        <option value="liberation-sans">Liberation Sans Bold</option>
+        <option value="dejavu-serif">DejaVu Serif Bold</option>
+        <option value="liberation-serif">Liberation Serif Bold</option>
+        <option value="dejavu-mono">DejaVu Mono Bold</option>
+      </select></div>
+    </div>
+    <div id="captionTextBox" style="display:none">
+      <label>Your caption text (shown word by word)</label>
+      <input type="text" id="captionText" placeholder="Type the words to show as captions…">
+    </div>
+    <div class="row">
+      <div><label>Color</label><select id="captionColor">
+        <option value="white">White</option>
+        <option value="yellow" selected>Yellow</option>
+        <option value="cyan">Cyan</option>
+        <option value="green">Neon Green</option>
+        <option value="red">Horror Red</option>
+        <option value="pink">Pink</option>
+        <option value="orange">Orange</option>
+      </select></div>
+      <div><label>Style</label><select id="captionStyle">
+        <option value="outline" selected>Bold Outline</option>
+        <option value="glow">Neon Glow</option>
+        <option value="box">Box Background</option>
+        <option value="horror">Horror (red + big)</option>
+      </select></div>
+      <div><label>Size</label><select id="captionSize">
+        <option value="medium">Medium</option>
+        <option value="large" selected>Large</option>
+        <option value="xlarge">Extra Large</option>
+      </select></div>
+      <div><label>Position</label><select id="captionPos">
+        <option value="bottom" selected>Bottom</option>
+        <option value="center">Center</option>
+      </select></div>
+    </div>
+    <p class="hint">Captions appear word by word (3 words at a time) over the first 80% of the video. Speech-to-Text needs the Whisper API key on the server — without it, title captions are used automatically.</p>
+  </div>
+
+  <div class="card">
+    <div class="step">Step 5 — Your prompt (optional)</div>
     <textarea id="prompt" placeholder='Example: ultra horror, spread out, glitch, big title "7 Miles High", hard cut at 3 seconds, sound effects'></textarea>
     <p class="hint">Keywords: ultra, horror, glitch, rgb, grain, spread out, move forward, move back, pan left, pan right, shake, flash, 3d zoom, 3d cut, hard cut at 3 seconds, slow motion, fast, velocity, rotate, template &lt;name&gt;. Put your title in quotes.</p>
   </div>
@@ -163,6 +253,38 @@
 <script>
 const $ = id => document.getElementById(id);
 let template = null, fxDirty = false;
+
+// ---------- V3 video sources ----------
+let sourceTab = 'upload', fetchedSourceId = null, fetchedForUrl = '';
+const URL_INPUTS = { youtube: 'urlYoutube', drive: 'urlDrive', link: 'urlLink' };
+document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active'); sourceTab = btn.dataset.tab;
+  ['upload', 'youtube', 'drive', 'link'].forEach(t => { $('tab-' + t).style.display = t === sourceTab ? 'block' : 'none'; });
+  $('linkBox').style.display = sourceTab === 'upload' ? 'none' : 'block';
+  fetchedSourceId = null; fetchedForUrl = ''; $('fetchStatus').textContent = '';
+}));
+function currentUrl() { return sourceTab === 'upload' ? '' : ($(URL_INPUTS[sourceTab]).value || '').trim(); }
+$('fetchBtn').onclick = async () => {
+  const url = currentUrl();
+  if (!url) { $('fetchStatus').innerHTML = '<span class="err">Paste a link first.</span>'; return; }
+  $('fetchBtn').disabled = true; $('fetchStatus').textContent = 'Downloading video… this can take up to 2 minutes.';
+  try {
+    const r = await fetch('/api/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Fetch failed');
+    fetchedSourceId = j.sourceId; fetchedForUrl = url;
+    $('fetchStatus').innerHTML = '✅ Video ready: <b>' + (j.originalName || j.filename) + '</b> (' + Math.round(j.size / 1024) + ' KB, ' + (j.meta && j.meta.duration ? Math.round(j.meta.duration) + 's' : 'ok') + '). Now pick a template/effects and press Edit.';
+  } catch (e) { $('fetchStatus').innerHTML = '<span class="err">Fetch error: ' + e.message + '</span>'; }
+  $('fetchBtn').disabled = false;
+};
+// ---------- V3 captions ----------
+function captionOpts() {
+  return { captionMode: $('captionMode').value, captionText: $('captionText').value,
+    captionFont: $('captionFont').value, captionColor: $('captionColor').value,
+    captionStyle: $('captionStyle').value, captionSize: $('captionSize').value, captionPos: $('captionPos').value };
+}
+$('captionMode').addEventListener('change', () => { $('captionTextBox').style.display = $('captionMode').value === 'custom' ? 'block' : 'none'; });
 
 // Fallback copy (used only if /api/templates is unreachable); server is source of truth.
 const FALLBACK = [
@@ -215,18 +337,26 @@ function fxOpts() {
 }
 function showPlan(plan) { $('plan').style.display = 'block'; $('planList').innerHTML = plan.steps.map(s => '<li>' + s.replace(/</g,'&lt;') + '</li>').join(''); }
 $('planBtn').onclick = async () => {
-  const body = Object.assign({ prompt: $('prompt').value }, fxOpts());
+  const body = Object.assign({ prompt: $('prompt').value }, fxOpts(), captionOpts());
   const r = await fetch('/api/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json(); if (j.plan) showPlan(j.plan);
 };
 $('go').onclick = async () => {
-  const f = $('file').files[0];
-  if (!f) { $('status').innerHTML = '<span class="err">Please choose a video file first.</span>'; return; }
-  $('go').disabled = true; $('result').innerHTML = ''; $('status').textContent = 'Uploading & starting edit…';
   const fd = new FormData();
-  fd.append('video', f); fd.append('prompt', $('prompt').value);
+  if (sourceTab === 'upload') {
+    const f = $('file').files[0];
+    if (!f) { $('status').innerHTML = '<span class="err">Please choose a video file first.</span>'; return; }
+    fd.append('video', f);
+  } else {
+    const url = currentUrl();
+    if (!url) { $('status').innerHTML = '<span class="err">Please paste a video link first.</span>'; return; }
+    if (fetchedSourceId && fetchedForUrl === url) fd.append('sourceId', fetchedSourceId);
+    else fd.append('sourceUrl', url); // server fetches it on submit
+  }
+  $('go').disabled = true; $('result').innerHTML = ''; $('status').textContent = 'Starting edit… (link sources are downloaded first if needed)';
+  fd.append('prompt', $('prompt').value);
   fd.append('duration', $('duration').value); fd.append('format', $('format').value);
-  const o = fxOpts();
+  const o = Object.assign(fxOpts(), captionOpts());
   Object.keys(o).forEach(k => fd.append(k, o[k]));
   try {
     const r = await fetch('/api/edit', { method: 'POST', body: fd });

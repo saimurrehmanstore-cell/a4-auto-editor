@@ -1,16 +1,24 @@
-// A4 Auto Editor V2 — zero-dependency Node server (built-in modules only)
+// A4 Auto Editor V3 — zero-dependency Node server (built-in modules only)
 // Upload video + ONE text prompt -> advanced automatic edit rendered with FFmpeg.
 // V2 adds: TEMPLATES system (one-tap full edits), visible EFFECT toggles that
 // really change the render (3D effects, glitch/RGB split pulses, film grain,
 // vignette, light flash, shake, spread-out reveal, move forward/back, pan,
 // velocity speed-ramp), per-SFX toggles, and an extended prompt parser.
+// V3 adds: VIDEO SOURCES (upload / YouTube via yt-dlp / public Google Drive
+// file / any direct video link, POST /api/fetch + sourceId/sourceUrl on
+// /api/edit, SSRF-guarded) and AUTO CAPTIONS (word-by-word burned-in captions
+// from title or custom text, or Whisper speech-to-text when OPENAI_API_KEY is
+// set) with font / color / style / size / position selection.
 // Pipeline: OpenMontage-style prompt->plan, HyperFrames/Remotion-style motion
 // graphics (animated title, eased zoom/pan/scale "auto curves"), 3D cuts
 // (segment + xfade zoom/radial/squeeze), generated sound effects (whoosh /
 // bass hit / riser, synthesized with FFmpeg — no external files, no paid APIs).
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const dns = require('dns');
+const net = require('net');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 
@@ -21,7 +29,11 @@ const TMP = path.join(ROOT, 'data', 'tmp');
 for (const d of [UPLOADS, OUTPUTS, TMP]) fs.mkdirSync(d, { recursive: true });
 const PORT = process.env.PORT || 3000;
 const MAX_UPLOAD = 500 * 1024 * 1024;
-const VERSION = '2.0';
+const VERSION = '3.0';
+// V3 fetch limits
+const MAX_FETCH = 200 * 1024 * 1024;          // 200MB cap for downloaded sources
+const FETCH_TIMEOUT = 120 * 1000;             // 120s per download / yt-dlp run
+const ALLOW_LOCAL_SOURCE = process.env.ALLOW_LOCAL_SOURCE === '1'; // TEST-ONLY SSRF override
 
 const FONT_CANDIDATES = [
   '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
@@ -32,6 +44,51 @@ const FONT_CANDIDATES = [
 const FONT = FONT_CANDIDATES.find(f => { try { return fs.existsSync(f); } catch { return false; } }) || null;
 let FFMPEG_OK = false;
 execFile('ffmpeg', ['-version'], e => { FFMPEG_OK = !e; });
+
+// ---------------- V3: caption fonts (name -> file, resolved on this machine) ----------------
+const FONT_FILES = {
+  'dejavu-sans': ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf', 'C:/Windows/Fonts/arialbd.ttf'],
+  'liberation-sans': ['/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'],
+  'dejavu-serif': ['/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf', '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf'],
+  'liberation-serif': ['/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf'],
+  'dejavu-mono': ['/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf', '/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf'],
+};
+const FONT_LABELS = { 'dejavu-sans': 'DejaVu Sans Bold', 'liberation-sans': 'Liberation Sans Bold', 'dejavu-serif': 'DejaVu Serif Bold', 'liberation-serif': 'Liberation Serif Bold', 'dejavu-mono': 'DejaVu Mono Bold' };
+function resolveFontFile(name) {
+  const list = FONT_FILES[name] || FONT_FILES['dejavu-sans'];
+  return list.find(f => { try { return fs.existsSync(f); } catch { return false; } }) || FONT;
+}
+// "Auto Font": the template/preset picks — horror -> Serif Bold, gaming -> Mono Bold, else Sans Bold.
+function autoFontFor(plan) {
+  if (plan && plan.horror) return 'dejavu-serif';
+  if (plan && (plan.template === 'gaming-rage' || plan.template === 'velocity-ramp' || plan.preset === 'gaming')) return 'dejavu-mono';
+  return 'dejavu-sans';
+}
+const CAPTION_COLORS = { white: 'white', yellow: 'yellow', cyan: 'cyan', green: '0x39FF14', red: '0xFF2222', pink: '0xFF6EC7', orange: 'orange' };
+const CAPTION_COLOR_LABELS = { white: 'White', yellow: 'Yellow', cyan: 'Cyan', green: 'Neon Green', red: 'Horror Red', pink: 'Pink', orange: 'Orange' };
+const CAPTION_STYLES = ['outline', 'glow', 'box', 'horror'];
+const CAPTION_SIZES = { medium: 0.045, large: 0.06, xlarge: 0.075 };
+const CAPTION_MODES = ['off', 'title', 'custom', 'whisper'];
+
+// ---------------- V3: yt-dlp detection (system PATH first, then tools/) ----------------
+let YTDLP_BIN = null, YTDLP_OK = false;
+function detectYtdlpOnce() {
+  if (YTDLP_BIN) return Promise.resolve(true);
+  const candidates = ['yt-dlp',
+    path.join(process.env.HOME || '', '.local', 'bin', 'yt-dlp'),
+    '/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp',
+    path.join(ROOT, 'tools', 'yt-dlp')];
+  return new Promise(resolve => {
+    let i = 0;
+    const next = () => {
+      if (i >= candidates.length) return resolve(false);
+      const bin = candidates[i++];
+      execFile(bin, ['--version'], e => { if (!e) { YTDLP_BIN = bin; YTDLP_OK = true; resolve(true); } else next(); });
+    };
+    next();
+  });
+}
+detectYtdlpOnce();
 
 // ---------------- Presets (V1, kept working) ----------------
 const PRESETS = {
@@ -151,6 +208,8 @@ function parsePrompt(rawPrompt, preset, opts = {}) {
     zoom: false, zoom3d: false, cinematic: false, horror: false, sharpen: false,
     slowMo: false, fast: false, speedRamp: false, speed: 'normal', hardCutAt: null, hookFirst2s: false,
     captions: false, fades: true, loudnorm: true,
+    // V3 captions: mode off|title|custom|whisper + styling
+    caption: { mode: 'off', text: '', font: 'auto', fontFile: null, fontLabel: null, color: 'yellow', style: 'outline', size: 'large', pos: 'bottom' },
     autoCurves: false, curve: 'smooth',           // smooth | snappy | cinematic
     sfx: false, sfxWhoosh: false, sfxHit: false, sfxRiser: false,
     threeDCut: false, xfade: 'zoomin', flashShake: false,
@@ -232,6 +291,27 @@ function parsePrompt(rawPrompt, preset, opts = {}) {
   if (opts.autoCurves !== undefined) plan.autoCurves = !!opts.autoCurves;
   if (opts.curve && ['smooth', 'snappy', 'cinematic'].includes(opts.curve)) plan.curve = opts.curve;
 
+  // ---- V3 captions: resolve mode + styling (explicit opts win; the V1/V2
+  // "captions" prompt keyword means Auto-from-Title) ----
+  {
+    const cap = plan.caption;
+    let mode = (opts.captionMode && CAPTION_MODES.includes(opts.captionMode)) ? opts.captionMode : null;
+    if (!mode && plan.captions) mode = 'title';
+    if (mode) cap.mode = mode;
+    if (opts.captionText) cap.text = String(opts.captionText).slice(0, 500);
+    if (opts.captionFont && (opts.captionFont === 'auto' || FONT_FILES[opts.captionFont])) cap.font = opts.captionFont;
+    if (opts.captionColor && CAPTION_COLORS[opts.captionColor]) cap.color = opts.captionColor;
+    if (opts.captionStyle && CAPTION_STYLES.includes(opts.captionStyle)) cap.style = opts.captionStyle;
+    if (opts.captionSize && CAPTION_SIZES[opts.captionSize]) cap.size = opts.captionSize;
+    if (opts.captionPos && ['bottom', 'center'].includes(opts.captionPos)) cap.pos = opts.captionPos;
+    if (cap.mode === 'custom' && !cap.text && plan.title) cap.text = plan.title;
+    if (cap.mode === 'title' && !cap.text) cap.text = plan.title || '';
+    const fontName = cap.font === 'auto' ? autoFontFor(plan) : cap.font;
+    cap.fontFile = resolveFontFile(fontName);
+    cap.fontLabel = (cap.font === 'auto' ? 'Auto → ' : '') + (FONT_LABELS[fontName] || fontName);
+    plan.captions = cap.mode !== 'off';
+  }
+
   // Finalize derived fields (an explicit motion:"none" from UI/API is respected)
   if (opts.motion === 'none') plan.motion = 'none';
   else if (plan.motion === 'none' && plan.zoom) plan.motion = 'forward';
@@ -261,7 +341,14 @@ function parsePrompt(rawPrompt, preset, opts = {}) {
   else if (plan.vignette) plan.steps.push('Vignette + dark edges');
   if (plan.phoneShowcase) plan.steps.push('Phone 3D Showcase: clean grade + product title + showcase motion');
   if (plan.sharpen) plan.steps.push('Sharpen / detail enhance');
-  if (plan.captions) plan.steps.push('Captions requested (animated title card included; full speech-to-text captions need a transcript — see README)');
+  if (plan.captions) {
+    const cap = plan.caption;
+    const styleTxt = { outline: 'Bold Outline', glow: 'Neon Glow', box: 'Box Background', horror: 'Horror (red + big)' }[cap.style];
+    const modeTxt = cap.mode === 'whisper' ? 'Speech-to-Text (Whisper API — title fallback if no API key)'
+      : cap.mode === 'custom' ? `Custom text: "${(cap.text || '').slice(0, 60)}"`
+      : `Auto from Title: "${(cap.text || plan.title || '').slice(0, 60)}"`;
+    plan.steps.push(`Captions: ${modeTxt} — word-by-word animated, ${cap.fontLabel}, color ${CAPTION_COLOR_LABELS[cap.color]}, style ${styleTxt}, size ${cap.size}, position ${cap.pos}`);
+  }
   if (plan.sfx) {
     const fx = [plan.sfxWhoosh && 'whoosh at cut', plan.sfxHit && 'bass hit / drop impact at cut', plan.sfxRiser && 'riser before cut'].filter(Boolean).join(', ');
     if (fx) plan.steps.push(`Generated Sound Effects (synthesized, no files needed): ${fx}`);
@@ -358,6 +445,237 @@ function run(cmd, args) {
   });
 }
 
+// ---------------- V3: Video sources (YouTube / Drive / direct link) ----------------
+const sources = new Map(); // sourceId -> { id, path, filename, originalName, type, url }
+const VIDEO_EXTS = ['.mp4', '.mov', '.mkv', '.webm'];
+
+function isPrivateIp(ip) {
+  if (!ip) return true;
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 169 && b === 254) || a >= 224;
+  }
+  const low = ip.toLowerCase();
+  return low === '::1' || low === '::' || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('fe8') || low.startsWith('fe9') || low.startsWith('fea') || low.startsWith('feb');
+}
+async function assertPublicUrl(u) {
+  if (!['http:', 'https:'].includes(u.protocol)) throw new Error('Only http/https links are allowed');
+  if (ALLOW_LOCAL_SOURCE) return; // test-only override (env ALLOW_LOCAL_SOURCE=1)
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local')) throw new Error('Local addresses are not allowed');
+  if (net.isIP(host)) { if (isPrivateIp(host)) throw new Error('Private/local IP addresses are not allowed'); return; }
+  const addrs = await dns.promises.lookup(host, { all: true }).catch(() => []);
+  if (!addrs.length) throw new Error('Could not resolve host: ' + host);
+  for (const a of addrs) if (isPrivateIp(a.address)) throw new Error('Link resolves to a private/local address — not allowed');
+}
+// Stream an http/https URL to a file, following redirects (each re-validated).
+function downloadHttp(urlStr, dest, redirectsLeft = 5) {
+  return new Promise(async (resolve, reject) => {
+    let u;
+    try { u = new URL(urlStr); await assertPublicUrl(u); } catch (e) { return reject(e); }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.get(u, { headers: { 'User-Agent': 'Mozilla/5.0 (A4AutoEditor/3.0)' }, timeout: FETCH_TIMEOUT }, resp => {
+      if ([301, 302, 303, 307, 308].includes(resp.statusCode) && resp.headers.location) {
+        resp.resume();
+        if (redirectsLeft <= 0) return reject(new Error('Too many redirects'));
+        const next = new URL(resp.headers.location, u).toString();
+        return resolve(downloadHttp(next, dest, redirectsLeft - 1));
+      }
+      if (resp.statusCode !== 200) { resp.resume(); return reject(new Error('Download failed: HTTP ' + resp.statusCode)); }
+      const out = fs.createWriteStream(dest);
+      let bytes = 0;
+      resp.on('data', c => { bytes += c.length; if (bytes > MAX_FETCH) { req.destroy(new Error('File too large (max 200MB)')); } });
+      resp.pipe(out);
+      out.on('finish', () => out.close(() => resolve({ bytes, contentType: resp.headers['content-type'] || '' })));
+      out.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('Download timed out (120s)')));
+    req.on('error', reject);
+  });
+}
+function extractDriveId(urlStr) {
+  const s = String(urlStr || '');
+  let m = s.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (m) return m[1];
+  m = s.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (m && /drive\.google\.com/.test(s)) return m[1];
+  return null;
+}
+function isDriveFolder(urlStr) { return /drive\.google\.com\/drive\/folders\//.test(String(urlStr || '')); }
+function detectSourceType(urlStr) {
+  const s = String(urlStr || '');
+  let host = '';
+  try { host = new URL(s).hostname.toLowerCase(); } catch { return 'invalid'; }
+  if (/(^|\.)youtube\.com$/.test(host) || host === 'youtu.be' || /(^|\.)youtube-nocookie\.com$/.test(host)) return 'youtube';
+  if (host === 'drive.google.com' || host === 'drive.usercontent.google.com') return 'drive';
+  return 'direct';
+}
+// Parse Google Drive's virus-scan confirm form (action + hidden inputs) from an HTML interstitial.
+function parseDriveConfirm(html) {
+  const form = html.match(/<form[^>]+id="download-form"[^>]+action="([^"]+)"/i) || html.match(/<form[^>]+action="(https:\/\/drive\.usercontent\.google\.com\/download[^"]*)"/i);
+  if (!form) {
+    const link = html.match(/href="(\/uc\?export=download[^"]*confirm=[^"]*)"/i);
+    return link ? 'https://drive.google.com' + link[1].replace(/&amp;/g, '&') : null;
+  }
+  const action = form[1].replace(/&amp;/g, '&');
+  const inputs = {};
+  for (const im of html.matchAll(/<input[^>]+name="([^"]+)"[^>]+value="([^"]*)"/gi)) inputs[im[1]] = im[2];
+  const q = new URLSearchParams(inputs).toString();
+  return q ? action + (action.includes('?') ? '&' : '?') + q : action;
+}
+function runYtdlp(urlStr, outTemplate) {
+  return new Promise(async (resolve, reject) => {
+    if (!YTDLP_BIN) await detectYtdlpOnce();
+    if (!YTDLP_BIN) return reject(new Error('yt-dlp is not installed on the server (needed for YouTube/page links)'));
+    const args = ['-f', 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720][ext=mp4]/best[height<=720]',
+      '--merge-output-format', 'mp4', '--max-filesize', '200M', '--no-playlist', '--socket-timeout', '30',
+      '--retries', '3', '-o', outTemplate, urlStr];
+    const p = spawn(YTDLP_BIN, args);
+    let err = '';
+    const killer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('yt-dlp timed out (120s)')); }, FETCH_TIMEOUT);
+    p.stderr.on('data', d => { err = (err + d.toString()).slice(-3000); });
+    p.on('error', e => { clearTimeout(killer); reject(e); });
+    p.on('close', code => { clearTimeout(killer); code === 0 ? resolve() : reject(new Error('yt-dlp failed: ' + err.slice(-700))); });
+  });
+}
+// Download any supported link into uploads/ and register it as a source.
+async function fetchSource(urlStr) {
+  const raw = String(urlStr || '').trim();
+  if (!raw) throw new Error('No URL provided');
+  let u; try { u = new URL(raw); } catch { throw new Error('That is not a valid URL'); }
+  if (!['http:', 'https:'].includes(u.protocol)) throw new Error('Only http/https links are allowed');
+  await assertPublicUrl(u);
+  const type = detectSourceType(raw);
+  const id = crypto.randomBytes(6).toString('hex');
+  let filePath = null, originalName = null;
+
+  if (type === 'youtube') {
+    const tmpl = path.join(UPLOADS, id + '.%(ext)s');
+    await runYtdlp(raw, tmpl);
+    const found = fs.readdirSync(UPLOADS).find(f => f.startsWith(id + '.'));
+    if (!found) throw new Error('yt-dlp finished but no file was downloaded');
+    filePath = path.join(UPLOADS, found); originalName = found;
+  } else if (type === 'drive') {
+    if (isDriveFolder(raw)) throw new Error('That is a Drive FOLDER link — please share a single public FILE link instead');
+    const fid = extractDriveId(raw);
+    if (!fid) throw new Error('Could not find a file ID in that Drive link');
+    const tmp = path.join(UPLOADS, id + '.bin');
+    await downloadHttp(`https://drive.google.com/uc?export=download&confirm=t&id=${fid}`, tmp);
+    // If Drive answered with its HTML confirm page, follow the real download form once.
+    const head = fs.readFileSync(tmp).slice(0, 2048).toString('utf8');
+    if (/^\s*</.test(head) && /html|download-form|virus/i.test(head)) {
+      const html = fs.readFileSync(tmp).toString('utf8');
+      const real = parseDriveConfirm(html);
+      if (!real) { fs.unlinkSync(tmp); throw new Error('Drive did not release the file — make sure the file is shared as "Anyone with the link"'); }
+      await downloadHttp(real, tmp);
+    }
+    filePath = tmp; originalName = 'drive-' + fid;
+  } else {
+    // direct: a real video file URL, or a page yt-dlp understands
+    const urlExt = (path.extname(u.pathname) || '').toLowerCase();
+    if (VIDEO_EXTS.includes(urlExt)) {
+      filePath = path.join(UPLOADS, id + urlExt);
+      await downloadHttp(raw, filePath);
+      originalName = path.basename(u.pathname);
+    } else if (YTDLP_BIN) {
+      const tmpl = path.join(UPLOADS, id + '.%(ext)s');
+      try {
+        await runYtdlp(raw, tmpl);
+        const found = fs.readdirSync(UPLOADS).find(f => f.startsWith(id + '.'));
+        if (!found) throw new Error('no file downloaded');
+        filePath = path.join(UPLOADS, found); originalName = found;
+      } catch (e) {
+        // fall back to a plain fetch (maybe it is a file behind a friendly URL)
+        filePath = path.join(UPLOADS, id + '.mp4');
+        try { await downloadHttp(raw, filePath); originalName = path.basename(u.pathname) || 'video.mp4'; }
+        catch { throw e; }
+      }
+    } else {
+      filePath = path.join(UPLOADS, id + '.mp4');
+      await downloadHttp(raw, filePath);
+      originalName = path.basename(u.pathname) || 'video.mp4';
+    }
+  }
+  const st = fs.statSync(filePath);
+  if (st.size > MAX_FETCH) { fs.unlinkSync(filePath); throw new Error('File too large (max 200MB)'); }
+  if (st.size < 1024) { fs.unlinkSync(filePath); throw new Error('Downloaded file is empty or not a video'); }
+  const meta = await probe(filePath);
+  if (!meta.width) { try { fs.unlinkSync(filePath); } catch {} throw new Error('Downloaded file is not a real video (ffprobe found no video stream)'); }
+  // Normalize extension for the drive .bin case
+  if (filePath.endsWith('.bin')) { const np = path.join(UPLOADS, id + '.mp4'); fs.renameSync(filePath, np); filePath = np; }
+  const rec = { id, path: filePath, filename: path.basename(filePath), originalName, type, url: raw, meta };
+  sources.set(id, rec);
+  return rec;
+}
+
+// ---------------- V3: Whisper speech-to-text (only when OPENAI_API_KEY is set) ----------------
+function httpsPostJson(hostname, pathName, headers, bodyBuf) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({ hostname, path: pathName, method: 'POST', headers, timeout: 120000 }, resp => {
+      const chunks = []; resp.on('data', c => chunks.push(c));
+      resp.on('end', () => { const txt = Buffer.concat(chunks).toString('utf8');
+        if (resp.statusCode !== 200) return reject(new Error('Whisper API HTTP ' + resp.statusCode + ': ' + txt.slice(0, 300)));
+        try { resolve(JSON.parse(txt)); } catch { reject(new Error('Whisper API returned invalid JSON')); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('Whisper API timed out')));
+    req.on('error', reject);
+    req.write(bodyBuf); req.end();
+  });
+}
+async function whisperTranscribe(inputPath, jobId) {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) return null;
+  const wav = path.join(TMP, 'whisper-' + jobId + '.wav');
+  await run('ffmpeg', ['-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav]);
+  const boundary = '----A4Form' + crypto.randomBytes(8).toString('hex');
+  const audio = fs.readFileSync(wav);
+  const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\nContent-Type: audio/wav\r\n\r\n`);
+  const tail = Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n--${boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\nverbose_json\r\n--${boundary}--\r\n`);
+  const body = Buffer.concat([head, audio, tail]);
+  const j = await httpsPostJson('api.openai.com', '/v1/audio/transcriptions',
+    { Authorization: 'Bearer ' + key, 'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Content-Length': body.length }, body);
+  try { fs.unlinkSync(wav); } catch {}
+  return j;
+}
+// Caption chunks: timed pieces of text burned in one at a time (active chunk = highlighted).
+function chunksFromText(text, startT, endT, perChunk = 3) {
+  const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (!words.length || endT <= startT) return [];
+  const groups = [];
+  for (let i = 0; i < words.length; i += perChunk) groups.push(words.slice(i, i + perChunk).join(' '));
+  const span = (endT - startT) / groups.length;
+  return groups.map((g, i) => ({ text: g, start: startT + i * span, end: startT + (i + 1) * span }));
+}
+function chunksFromWhisper(j, timeScale) {
+  const segs = (j && j.segments) || [];
+  const chunks = [];
+  for (const s of segs) {
+    const words = String(s.text || '').trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < words.length; i += 3) {
+      const frac = i / Math.max(1, words.length), frac2 = Math.min(1, (i + 3) / Math.max(1, words.length));
+      chunks.push({ text: words.slice(i, i + 3).join(' '), start: (s.start + (s.end - s.start) * frac) * timeScale, end: (s.start + (s.end - s.start) * frac2) * timeScale });
+    }
+  }
+  return chunks;
+}
+// Build the drawtext filters for the plan's captions (output-timeline seconds).
+function captionFilters(plan, chunks, W) {
+  const cap = plan.caption;
+  const fontOpt = cap.fontFile ? `fontfile='${cap.fontFile}':` : (FONT ? `fontfile='${FONT}':` : '');
+  let size = Math.round(W * (CAPTION_SIZES[cap.size] || 0.06));
+  let color = CAPTION_COLORS[cap.color] || 'white';
+  let extra = 'borderw=4:bordercolor=black:shadowcolor=black@0.5:shadowx=2:shadowy=2';
+  if (cap.style === 'glow') extra = `borderw=2:bordercolor=black:shadowcolor=${color}@0.9:shadowx=0:shadowy=0`;
+  else if (cap.style === 'box') extra = 'borderw=2:bordercolor=black:box=1:boxcolor=black@0.55:boxborderw=14';
+  else if (cap.style === 'horror') { color = '0xFF2222'; size = Math.round(size * 1.25); extra = 'borderw=5:bordercolor=black:shadowcolor=black@0.8:shadowx=3:shadowy=3'; }
+  const y = cap.pos === 'center' ? '(h-text_h)/2' : 'h*0.84';
+  return chunks.map(c => {
+    const t = escapeDrawtext(c.text.toUpperCase().slice(0, 80));
+    return `drawtext=${fontOpt}text='${t}':fontsize=${size}:fontcolor=${color}:${extra}:x=(w-text_w)/2:y=${y}:enable='between(t\\,${c.start.toFixed(2)}\\,${c.end.toFixed(2)})'`;
+  });
+}
+
 // ---------------- Generated SFX track ----------------
 // Synthesizes whoosh (filtered noise sweep), bass hit (55Hz decay), riser
 // (rising tone) with lavfi sources, delays them to the cut point, mixes to wav.
@@ -404,6 +722,32 @@ async function runJob(job, inputPath) {
       catch (e) { job.sfxError = String(e.message).slice(0, 300); sfxPath = null; }
     }
 
+    // --- V3 captions: resolve the timed chunks (output timeline) ---
+    let captionChunks = [];
+    if (plan.captions) {
+      const cap = plan.caption;
+      const capEnd = Math.max(1, effDur * 0.8);
+      if (cap.mode === 'whisper') {
+        if (process.env.OPENAI_API_KEY && meta.hasAudio) {
+          try {
+            const j = await whisperTranscribe(inputPath, job.id);
+            captionChunks = chunksFromWhisper(j, effDur / Math.max(0.1, duration));
+            if (captionChunks.length) plan.steps.push(`Captions: Whisper speech-to-text — ${captionChunks.length} chunks transcribed from the audio`);
+          } catch (e) { job.captionError = String(e.message).slice(0, 300); }
+        }
+        if (!captionChunks.length) {
+          const why = !process.env.OPENAI_API_KEY ? 'Whisper key not set — used title captions'
+            : (!meta.hasAudio ? 'Whisper: source has no audio — used title captions' : 'Whisper unavailable — used title captions');
+          job.captionNote = why; plan.steps.push('Captions: ' + why);
+          captionChunks = chunksFromText(cap.text || plan.title || '', 0.2, capEnd);
+        }
+      } else {
+        captionChunks = chunksFromText(cap.text || plan.title || '', 0.2, capEnd);
+        if (!captionChunks.length) { job.captionNote = 'Captions on, but no title/custom text was provided — nothing to burn in'; plan.steps.push('Captions: ' + job.captionNote); }
+      }
+      job.captionChunks = captionChunks.length;
+    }
+
     // --- Video filter chain (common part) ---
     const common = ['fps=30'];
     const needRoom = plan.motion !== 'none' || plan.zoom || plan.rotate3d;
@@ -439,6 +783,7 @@ async function runJob(job, inputPath) {
       if (cutT !== null) post.push(`rotate=a='if(between(t\\,${cutT}\\,${(cutT + 0.25).toFixed(2)})\\,0.02*sin(40*t)\\,0)':ow=${W}:oh=${H}:c=black`);
       else post.push(`rotate=a='0.008*sin(38*t)':ow=${W}:oh=${H}:c=black`);
     }
+    if (captionChunks.length) post.push(...captionFilters(plan, captionChunks, W));
     post.push('fade=t=in:st=0:d=0.4', `fade=t=out:st=${Math.max(0, effDur - 0.5).toFixed(2)}:d=0.5`, 'format=yuv420p');
 
     let fc;
@@ -505,7 +850,18 @@ function optsFromFields(f) {
     vignette: boolField(f.vignette), flash: boolField(f.flash), shake: boolField(f.shake),
     motion: f.motion || undefined, speed: f.speed || undefined,
     sfxWhoosh: boolField(f.sfxWhoosh), sfxHit: boolField(f.sfxHit), sfxRiser: boolField(f.sfxRiser),
+    captionMode: f.captionMode || undefined, captionText: f.captionText || undefined,
+    captionFont: f.captionFont || undefined, captionColor: f.captionColor || undefined,
+    captionStyle: f.captionStyle || undefined, captionSize: f.captionSize || undefined,
+    captionPos: f.captionPos || undefined,
   };
+}
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let b = ''; req.on('data', c => { b += c; if (b.length > 1024 * 1024) { reject(new Error('Body too large')); req.destroy(); } });
+    req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { reject(new Error('Bad JSON')); } });
+    req.on('error', reject);
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -514,7 +870,20 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(path.join(ROOT, 'index.html')));
     }
-    if (url.pathname === '/api/health') return json(res, 200, { ok: true, app: 'A4 Auto Editor', version: VERSION, ffmpeg: FFMPEG_OK, font: FONT ? path.basename(FONT) : 'default', presets: Object.keys(PRESETS), templates: TEMPLATES.length, effects: EFFECTS });
+    if (url.pathname === '/api/health') { if (!YTDLP_OK) detectYtdlpOnce(); return json(res, 200, { ok: true, app: 'A4 Auto Editor', version: VERSION, ffmpeg: FFMPEG_OK, ytdlp: YTDLP_OK, whisper: !!process.env.OPENAI_API_KEY, font: FONT ? path.basename(FONT) : 'default', fonts: Object.keys(FONT_FILES), sources: ['upload', 'youtube', 'drive', 'direct'], presets: Object.keys(PRESETS), templates: TEMPLATES.length, effects: EFFECTS }); }
+    if (url.pathname === '/api/source-info' && req.method === 'GET') {
+      const raw = url.searchParams.get('url') || '';
+      const type = detectSourceType(raw);
+      return json(res, 200, { url: raw, type, driveId: type === 'drive' ? extractDriveId(raw) : null, isFolder: isDriveFolder(raw), ytdlp: YTDLP_OK });
+    }
+    if (url.pathname === '/api/fetch' && req.method === 'POST') {
+      const j = await readJsonBody(req);
+      if (!j.url) return json(res, 400, { error: 'Missing "url" in JSON body' });
+      try {
+        const rec = await fetchSource(j.url);
+        return json(res, 200, { sourceId: rec.id, filename: rec.filename, originalName: rec.originalName, type: rec.type, size: fs.statSync(rec.path).size, meta: rec.meta });
+      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
+    }
     if (url.pathname === '/api/templates' && req.method === 'GET') {
       return json(res, 200, { templates: TEMPLATES.map(t => ({ id: t.id, name: t.name, icon: t.icon, description: t.description, preset: t.preset, settings: t.settings })) });
     }
@@ -525,15 +894,29 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (url.pathname === '/api/edit' && req.method === 'POST') {
-      const { fields, file } = await parseMultipart(req);
-      if (!file) return json(res, 400, { error: 'No video file uploaded (field name: video)' });
-      const ext = (path.extname(file.filename) || '.mp4').toLowerCase();
-      if (!['.mp4', '.mov', '.mkv', '.webm'].includes(ext)) return json(res, 400, { error: 'Only mp4/mov/mkv/webm allowed' });
+      let fields = {}, file = null;
+      const ct = req.headers['content-type'] || '';
+      if (ct.includes('application/json')) { fields = await readJsonBody(req); }
+      else { const mp = await parseMultipart(req); fields = mp.fields; file = mp.file; }
       const id = crypto.randomBytes(6).toString('hex');
-      const inputPath = path.join(UPLOADS, id + ext);
-      fs.writeFileSync(inputPath, file.data);
+      let inputPath = null, sourceType = 'upload';
+      if (file) {
+        const ext = (path.extname(file.filename) || '.mp4').toLowerCase();
+        if (!VIDEO_EXTS.includes(ext)) return json(res, 400, { error: 'Only mp4/mov/mkv/webm allowed' });
+        inputPath = path.join(UPLOADS, id + ext);
+        fs.writeFileSync(inputPath, file.data);
+      } else if (fields.sourceId) {
+        const rec = sources.get(String(fields.sourceId));
+        if (!rec || !fs.existsSync(rec.path)) return json(res, 400, { error: 'Unknown or expired sourceId — fetch the link again' });
+        inputPath = rec.path; sourceType = rec.type;
+      } else if (fields.sourceUrl) {
+        try { const rec = await fetchSource(fields.sourceUrl); inputPath = rec.path; sourceType = rec.type; }
+        catch (e) { return json(res, 400, { error: String(e.message || e) }); }
+      } else {
+        return json(res, 400, { error: 'No video: upload a file (field "video"), or send "sourceId" (from /api/fetch) or "sourceUrl"' });
+      }
       const plan = parsePrompt(fields.prompt, fields.preset, optsFromFields(fields));
-      const job = { id, status: 'queued', plan, prompt: fields.prompt || '', preset: fields.preset || null, template: plan.template,
+      const job = { id, status: 'queued', plan, prompt: fields.prompt || '', preset: fields.preset || null, template: plan.template, sourceType,
         duration: Math.min(120, Math.max(3, parseFloat(fields.duration) || 20)),
         format: FORMATS[fields.format] ? fields.format : '9:16', createdAt: new Date().toISOString(), output: null, error: null };
       jobs.set(id, job); runJob(job, inputPath);
