@@ -86,6 +86,18 @@
   #plan li{margin:4px 0;color:#cbd5e1;font-size:14px}
   #status{font-size:15px;margin:12px 0}
   a.dl{display:inline-block;background:linear-gradient(90deg,#0891b2,#2563eb);color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:800;box-shadow:0 0 16px rgba(34,211,238,.4)}
+
+  /* ---------- V5 HACKER x HORROR FRONT ---------- */
+  body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;background:repeating-linear-gradient(0deg,rgba(0,255,65,.028) 0 1px,transparent 1px 3px);mix-blend-mode:overlay}
+  .hero h1{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .term{font-family:ui-monospace,Menlo,Consolas,monospace;color:#00ff41;text-shadow:0 0 8px rgba(0,255,65,.8);font-size:13px;letter-spacing:.05em}
+  .modeBtns{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0 4px}
+  @media (max-width:560px){.modeBtns{grid-template-columns:1fr}}
+  .modeBtn{background:#070a12;border:1px solid #00ff41;color:#d1fae5;border-radius:14px;padding:16px 14px;font-size:16px;font-weight:900;cursor:pointer;text-align:left;box-shadow:0 0 0 rgba(0,255,65,0);font-family:ui-monospace,Menlo,Consolas,monospace}
+  .modeBtn small{display:block;font-weight:400;font-size:12.5px;color:#7d8aa5;margin-top:5px;font-family:system-ui,sans-serif}
+  .modeBtn.active{border-color:#ff2a4d;color:#fff;background:linear-gradient(160deg,rgba(127,29,29,.45),rgba(6,40,18,.55));box-shadow:0 0 22px rgba(255,42,77,.45),0 0 14px rgba(0,255,65,.25)}
+  .card{border-color:#23402c}
+  .step{font-family:ui-monospace,Menlo,Consolas,monospace}
   .err{color:#f87171}
 </style>
 </head>
@@ -96,6 +108,7 @@
     <div class="hero-inner">
       <h1 data-text="A4 AUTO EDITOR"><span class="a4">A4</span> AUTO EDITOR</h1>
     </div>
+    <p class="term">root@a4:~# ./campaign_mode --brief + --drive = VIDEOS_READY ✓</p>
     <p class="tag">Give a video — <b>upload it, paste a YouTube / Drive / any video link</b> — tap a <b>template</b> or flip the <b>effect switches</b>, write one prompt — get an <b>ULTRA</b> auto-edit: 3D effects, glitch visuals, spread-out motion, sound effects, animations &amp; <b>auto captions in your font &amp; color</b>.</p>
     <div class="badges">
       <span class="badge cyan">3D EFFECTS</span><span class="badge red">HORROR</span><span class="badge">GLITCH RGB</span>
@@ -104,9 +117,15 @@
     </div>
   </div>
 
-  <!-- ================= V4 CAMPAIGN MODE ================= -->
+  <div class="modeBtns">
+    <button type="button" class="modeBtn active" id="btnModeCampaign">🎯 CAMPAIGN MODE<small>Brief Link + Drive Link = Videos Ready — brief do, count likho, ready-to-post videos + titles + captions lo</small></button>
+    <button type="button" class="modeBtn" id="btnModeSingle">✂️ DUSRA EDITOR<small>Single Video Edit — ek video upload/link karo, templates + effects + captions ke saath khud edit karo</small></button>
+  </div>
+
+  <div id="modeCampaign">
+  <!-- ================= CAMPAIGN MODE ================= -->
   <div class="card" style="border-color:#ff2a4d;box-shadow:0 0 26px rgba(255,42,77,.25),0 12px 34px rgba(0,0,0,.5)">
-    <div class="step red">🎯 Campaign Mode — Brief Link + Drive Link = Ready Videos</div>
+    <div class="step red">🎯 Campaign Mode — Brief Link + Drive Link = Videos Ready</div>
     <p class="hint" style="margin-top:0">Bilkul WhatsApp wale system jaisa: <b>brief ka link</b> do, <b>Drive folder ka link</b> do, batao <b>kitni videos</b> chahiye — app brief ki saari requirements khud parhega (hook, cut, hashtags, tags, caption, official TikTok/Instagram audio + timing) aur har video ready-to-post bana dega.</p>
     <label>Brief Link (Artist Influence / ClipCash ya koi bhi campaign brief)</label>
     <input type="url" id="cmpBriefUrl" placeholder="https://creatorbrief.artistinfluence.com/brief/...">
@@ -125,9 +144,19 @@
     </div>
     <div class="row">
       <div><label>Kitni Videos Chahiye? (Output Count)</label><input type="number" id="cmpCount" value="3" min="1" max="10"></div>
-      <div><label>Har Video ki Length (seconds)</label><input type="number" id="cmpDuration" value="20" min="5" max="60"></div>
       <div><label>Platform (Audio ke liye)</label><select id="cmpPlatform"><option value="Instagram" selected>Instagram</option><option value="TikTok">TikTok</option></select></div>
     </div>
+    <div class="row">
+      <div><label>Video Start (source ke kis second se shuru ho)</label><input type="number" id="cmpStart" value="0" min="0" max="600"></div>
+      <div><label>Minimum Length (seconds) — is se kam NAHI hogi</label><input type="number" id="cmpMin" value="15" min="5" max="60"></div>
+      <div><label>Maximum Length (seconds) — is se zyada NAHI hogi</label><input type="number" id="cmpMax" value="20" min="5" max="90"></div>
+    </div>
+    <p class="hint">Length bilkul tumhare min–max ke andar ayegi. Agar koi source clip minimum se chhoti hui, to software <b>2–3 clips ko mix karke</b> ek video bana lega — minimum se kam kabhi nahi ayegi.</p>
+    <div class="row">
+      <div><label>Content Type (agar Drive link NA ho — app khud videos dhoondega)</label><select id="cmpContentType"><option value="auto" selected>Auto (brief ke hisaab se)</option><option value="music-video">Music Video Edits</option><option value="movie">Movie Edits</option><option value="tv">TV Show Edits</option><option value="meme">Meme Videos</option><option value="reaction">Reaction Videos</option></select></div>
+      <div><label>Search Query (optional — khali chhoro to brief se khud banegi)</label><input type="text" id="cmpSearchQuery" placeholder="e.g. Stranger Things edit"></div>
+    </div>
+    <p class="hint">Agar brief mein Drive/Dropbox link <b>nahi</b> hai aur tumne bhi koi video nahi di, to app requirement ke content type ki videos <b>YouTube se khud search karke download</b> karega, un par official audio laga kar edit karega. Dropbox folder/file link bhi chalega (Drive wale box mein hi paste kar do).</p>
     <div class="row">
       <div><label>Edit Type (brief se)</label><select id="cmpEditType"><option value="0">Auto (brief ka pehla edit type)</option></select></div>
       <div><label>Template Style</label><select id="cmpTemplate"><option value="">Auto Rotate (har video alag style)</option><option value="cinematic-ultra">Cinematic Ultra</option><option value="glitch-rgb">Glitch RGB</option><option value="velocity-ramp">Velocity Ramp</option><option value="spread-out-reveal">Spread Out Reveal</option><option value="ultra-3d-horror">Ultra 3D Horror</option></select></div>
@@ -138,8 +167,10 @@
     <div id="cmpResults"></div>
   </div>
 
+  </div><!-- /modeCampaign -->
+  <div id="modeSingle" style="display:none">
   <div class="card">
-    <div class="step">Step 1 — Video source</div>
+    <div class="step">✂️ Dusra Editor — Step 1 — Video source</div>
     <div class="tabs">
       <button type="button" class="tab active" data-tab="upload">📤 Upload</button>
       <button type="button" class="tab" data-tab="youtube">▶️ YouTube Link</button>
@@ -283,6 +314,7 @@
   <button id="go">✂️ Edit My Video — Ultra</button>
   <div id="status"></div>
   <div id="result"></div>
+  </div><!-- /modeSingle -->
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -408,6 +440,17 @@ $('go').onclick = async () => {
   } catch (e) { $('go').disabled = false; $('status').innerHTML = '<span class="err">Error: ' + e.message + '</span>'; }
 };
 
+// ---------- V5 Mode Switch (do alag sections) ----------
+function showMode(m) {
+  $('modeCampaign').style.display = m === 'campaign' ? 'block' : 'none';
+  $('modeSingle').style.display = m === 'single' ? 'block' : 'none';
+  $('btnModeCampaign').classList.toggle('active', m === 'campaign');
+  $('btnModeSingle').classList.toggle('active', m === 'single');
+  window.scrollTo({ top: $('btnModeCampaign').offsetTop - 10, behavior: 'smooth' });
+}
+$('btnModeCampaign').addEventListener('click', () => showMode('campaign'));
+$('btnModeSingle').addEventListener('click', () => showMode('single'));
+
 // ---------- V4 Campaign Mode ----------
 let cmpBriefId = null;
 function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
@@ -428,7 +471,7 @@ $('cmpReadBrief').onclick = async () => {
     if (b.driveUrl && !$('cmpDriveUrl').value) $('cmpDriveUrl').value = b.driveUrl;
     const sel = $('cmpEditType'); sel.innerHTML = '';
     (b.editTypes && b.editTypes.length ? b.editTypes : [{ title: 'Auto' }]).forEach((e, i) => { const o = document.createElement('option'); o.value = i; o.textContent = e.title || ('Edit Type ' + (i + 1)); sel.appendChild(o); });
-    const audios = (b.audios || []).map(a => esc(a.platform) + ': ' + esc(a.title || 'audio') + ' (start ' + (a.startSeconds || 0) + 's)').join('<br>');
+    const audios = (b.audios || []).map(a => esc(a.platform) + ': <a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:#22d3ee">' + esc(a.title || 'audio') + '</a> (start ' + (a.startSeconds || 0) + 's)').join('<br>');
     $('cmpBriefBox').style.display = 'block';
     $('cmpBriefBox').innerHTML = '<b style="color:#fff">' + esc(b.name || 'Campaign') + '</b>' +
       (b.artist ? '<br>Artist: <b>' + esc(b.artist) + '</b>' : '') + (b.songTitle ? ' — ' + esc(b.songTitle) : '') +
@@ -436,8 +479,13 @@ $('cmpReadBrief').onclick = async () => {
       '<br>Hashtags: <b>' + esc((b.hashtags || []).join(' ')) + '</b>' + ((b.tags && b.tags.length) ? '<br>Tags: ' + esc(b.tags.join(' ')) : '') +
       (audios ? '<br><br><b>Official Audio:</b><br>' + audios : '') +
       (b.folderItems && b.folderItems.length ? '<br><br>Drive folder mein <b>' + b.folderItems.length + ' videos</b> mili hain — pehli ' + $('cmpCount').value + ' use hongi.' : '') +
-      (b.audioRule ? '<br><br>Audio rule: ' + esc(b.audioRule) : '') +
-      (b.doList && b.doList.length ? '<br>Do: ' + esc(b.doList.join(' • ')) : '');
+      (b.audioRule ? '<br><br><b>Audio Rule:</b> ' + esc(b.audioRule) : '') +
+      (b.themes && b.themes.length ? '<br><br><b>Themes / Edit Types:</b> ' + esc(b.themes.join(' | ')) : '') +
+      (b.editTypes && b.editTypes.length ? '<br>' + b.editTypes.map((e, i) => '<br><b>Edit Type ' + (i + 1) + ': ' + esc(e.title) + '</b>' + ((e.howToMake && e.howToMake.length) ? '<br>' + e.howToMake.map(x => '• ' + esc(x)).join('<br>') : '') + (e.onScreen ? '<br>On-screen: ' + esc(e.onScreen) : '')).join('') : '') +
+      (b.doList && b.doList.length ? '<br><br><b>✅ DO:</b><br>' + b.doList.map(x => '• ' + esc(x)).join('<br>') : '') +
+      (b.dontList && b.dontList.length ? '<br><br><b>🚫 DON'T:</b><br>' + b.dontList.map(x => '• ' + esc(x)).join('<br>') : '') +
+      (b.captionStarters && b.captionStarters.length ? '<br><br><b>Caption Starters:</b><br>' + b.captionStarters.map(x => '• ' + esc(x)).join('<br>') : '') +
+      (b.creativeThesis ? '<br><br><b>Creative Direction:</b> ' + esc(String(b.creativeThesis).slice(0, 600)) : '');
     $('cmpBriefStatus').innerHTML = '✅ Brief parh liya gaya. Ab neeche count check karke <b>Campaign Start</b> dabao.';
   } catch (e) { $('cmpBriefStatus').innerHTML = '<span class="err">Brief error: ' + esc(e.message) + '</span> — link fail ho to brief ka text paste karke dobara try karo.'; }
   $('cmpReadBrief').disabled = false;
@@ -448,7 +496,10 @@ function renderCampaign(camp) {
     const d = document.createElement('div');
     d.style.cssText = 'background:#0a0e1a;border:1px solid #33265e;border-radius:14px;padding:16px;margin:14px 0';
     let h = '<div style="font-weight:900;font-size:17px;color:#fff">Video ' + (it.index + 1) + '</div>';
-    h += '<div class="hint">Source: ' + esc(it.sourceName || '') + ' — Status: ' + esc(it.status) + '</div>';
+    h += '<div class="hint">Source: ' + esc(it.sourceName || '') + ' — Status: ' + esc(it.status) + (it.durationSeconds ? ' — Length: <b>' + it.durationSeconds + 's</b>' : '') + '</div>';
+    if (it.mixedFrom && it.mixedFrom.length) h += '<div class="hint" style="margin-top:4px">🧩 Chhoti clips mix karke banayi gayi: ' + esc(it.mixedFrom.join(' + ')) + '</div>';
+    if (it.audioApplied) h += '<div style="margin-top:6px;color:#4ade80"><b>✅ Official audio is video par apply ho chuka hai</b> (brief ke start time se)</div>';
+    else if (it.audioNote && it.status === 'done') h += '<div class="hint" style="margin-top:6px">🎵 ' + esc(it.audioNote) + '</div>';
     if (it.status === 'error') h += '<div class="err" style="margin-top:8px">' + esc(it.error || '') + '</div>';
     if (it.output) h += '<video controls style="width:100%;border-radius:12px;margin-top:10px" src="' + it.output + '"></video>' +
       '<div style="margin-top:10px"><a class="dl" href="' + it.output + '">⬇️ Download Video ' + (it.index + 1) + '</a></div>';
@@ -472,7 +523,9 @@ $('cmpGo').onclick = async () => {
   if (cmpBriefId) fd.append('briefId', cmpBriefId); else { if (briefUrl) fd.append('briefUrl', briefUrl); if (briefText) fd.append('briefText', briefText); }
   fd.append('driveUrl', $('cmpDriveUrl').value.trim());
   fd.append('sourceUrl', $('cmpSourceUrl').value.trim());
-  fd.append('count', $('cmpCount').value); fd.append('duration', $('cmpDuration').value);
+  fd.append('count', $('cmpCount').value);
+  fd.append('startSecond', $('cmpStart').value); fd.append('minDuration', $('cmpMin').value); fd.append('maxDuration', $('cmpMax').value);
+  fd.append('contentType', $('cmpContentType').value); fd.append('searchQuery', $('cmpSearchQuery').value.trim());
   fd.append('platform', $('cmpPlatform').value); fd.append('editTypeIndex', $('cmpEditType').value);
   if ($('cmpTemplate').value) fd.append('template', $('cmpTemplate').value);
   const f = $('cmpFile').files[0]; if (f) fd.append('video', f);

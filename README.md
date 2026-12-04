@@ -127,3 +127,14 @@ New top section in the app, modelled on the WhatsApp brief workflow:
 4. Per video you get the full posting pack: the **video** (player + download), a separate **Title** with a Copy button, the **Music** line (official audio name, platform, Start–End timing, and buttons that open the Instagram / TikTok audio page), and **one copy-paste Caption block** (caption + hashtags + tags together) with a Copy button.
 
 New API: `POST /api/brief` (read + parse a brief), `POST /api/campaign` (start a campaign job), `GET /api/campaigns/:id` (progress + posting packs). Single-source campaigns create variants (different start offset + template per video).
+
+## V5 — Two Sections + A-to-Z Campaign Editing
+
+- **Two separate sections, one tap to switch:** "🎯 CAMPAIGN MODE — Brief Link + Drive Link = Videos Ready" and "✂️ DUSRA EDITOR — Single Video Edit". Only the tapped section opens; nothing is mixed.
+- **Front:** hacker × horror look (terminal-green scanlines, monospace hacker headers, red danger glow).
+- **Brief read now shows ALL rules:** campaign name, artist, deadline, payout, hashtags, tags, themes, every edit type with its how-to-make steps, DO list, DON'T list, caption starters, creative direction, and clickable official audio links.
+- **Length control:** Video Start second + **Minimum** and **Maximum** length. Output always lands inside min–max, never below the minimum: if a source clip is shorter than the minimum, the app **mixes 2–3 clips into one video** first, then edits it.
+- **Official audio is APPLIED to the video:** the brief's matched song (playable preview file) is laid over the edit from its exact start time, replacing the source audio; SFX stay on top. If no playable audio exists in the brief, the item says so and the posting pack still carries the official audio link + timing.
+- **Animated multi-color text:** the hook title is a transparent multi-color card (every word a different color) that slides/fades in; captions animate in per chunk (slide-up + fade) and cycle colors chunk by chunk.
+- **Proper edits per brief:** hook in first 2s, hard 3D cut at the brief's cut point, sharpen/HD grade, filters, glitch/RGB pulses, grain, SFX — via the rotating template styles.
+- **Brief-only campaigns (no Drive link):** choose the content type (Music Video / Movie Edits / TV Edits / Meme / Reaction) or a search query — the app searches YouTube, downloads matching videos itself, applies the official audio and edits them. Dropbox file/folder links are also accepted as the source.

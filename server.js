@@ -30,7 +30,7 @@ const TMP = path.join(ROOT, 'data', 'tmp');
 for (const d of [UPLOADS, OUTPUTS, TMP]) fs.mkdirSync(d, { recursive: true });
 const PORT = process.env.PORT || 3000;
 const MAX_UPLOAD = 500 * 1024 * 1024;
-const VERSION = '4.0';
+const VERSION = '5.0';
 // V3 fetch limits
 const MAX_FETCH = 200 * 1024 * 1024;          // 200MB cap for downloaded sources
 const FETCH_TIMEOUT = 120 * 1000;             // 120s per download / yt-dlp run
@@ -65,7 +65,8 @@ function autoFontFor(plan) {
   if (plan && (plan.template === 'gaming-rage' || plan.template === 'velocity-ramp' || plan.preset === 'gaming')) return 'dejavu-mono';
   return 'dejavu-sans';
 }
-const CAPTION_COLORS = { white: 'white', yellow: 'yellow', cyan: 'cyan', green: '0x39FF14', red: '0xFF2222', pink: '0xFF6EC7', orange: 'orange' };
+const CAPTION_COLORS = { white: 'white', yellow: 'yellow', cyan: 'cyan', green: '0x39FF14', red: '0xFF2222', pink: '0xFF6EC7', orange: 'orange', multi: 'yellow' };
+const CAPTION_PALETTE = ['yellow', 'cyan', '0xFF6EC7', 'white', '0x39FF14', 'orange'];
 const CAPTION_COLOR_LABELS = { white: 'White', yellow: 'Yellow', cyan: 'Cyan', green: 'Neon Green', red: 'Horror Red', pink: 'Pink', orange: 'Orange' };
 const CAPTION_STYLES = ['outline', 'glow', 'box', 'horror'];
 const CAPTION_SIZES = { medium: 0.045, large: 0.06, xlarge: 0.075 };
@@ -96,7 +97,7 @@ const PRESETS = {
   cinematic:      { label: 'Cinematic',        text: 'cinematic color grade, fade in out, zoom, auto curves smooth, big title' },
   '3d-zoom':      { label: '3D Zoom',          text: '3d zoom punch in, zoom on face, auto curves snappy, sharpen, sound effects whoosh' },
   'clown-horror': { label: 'Clown/Horror Hook',text: 'horror hook in first 2 seconds, hard cut at 3 seconds, 3d cut, zoom on face, dark cinematic, big title, sound effects bass hit, flash shake' },
-  gaming:         { label: 'Gaming Montage',   text: 'gaming montage, fast, sharpen, hard cut at 3 seconds, 3d cut, big title, zoom, auto curves snappy, sound effects whoosh hit' },
+  gaming:         { label: 'Gaming Montage',   text: 'gaming montage, fast, sharpen, hard cut at 3 seconds, 3d cut, sharpen, big title, zoom, auto curves snappy, sound effects whoosh hit' },
   minimal:        { label: 'Clean Minimal',    text: 'clean minimal, fade in out, big title, auto curves smooth' },
   'phone-3d':     { label: 'Phone 3D Showcase',text: 'phone product showcase, slow 3d rotate perspective zoom, auto curves cinematic slow, clean grade, animated product title, sound effects whoosh hit, fade in out' },
   'advanced-pro': { label: 'Advanced Pro',     text: 'advanced pro, cinematic, 3d zoom, auto curves smooth, 3d cut hard cut at 3 seconds, sound effects whoosh riser bass hit, flash shake, sharpen, big title, hook in first 2 seconds, fade in out, speed ramp' },
@@ -670,13 +671,43 @@ function captionFilters(plan, chunks, W) {
   if (cap.style === 'glow') extra = `borderw=2:bordercolor=black:shadowcolor=${color}@0.9:shadowx=0:shadowy=0`;
   else if (cap.style === 'box') extra = 'borderw=2:bordercolor=black:box=1:boxcolor=black@0.55:boxborderw=14';
   else if (cap.style === 'horror') { color = '0xFF2222'; size = Math.round(size * 1.25); extra = 'borderw=5:bordercolor=black:shadowcolor=black@0.8:shadowx=3:shadowy=3'; }
-  const y = cap.pos === 'center' ? '(h-text_h)/2' : 'h*0.84';
-  return chunks.map(c => {
+  const yBase = cap.pos === 'center' ? '(h-text_h)/2' : 'h*0.84';
+  return chunks.map((c, ci) => {
     const t = escapeDrawtext(c.text.toUpperCase().slice(0, 80));
-    return `drawtext=${fontOpt}text='${t}':fontsize=${size}:fontcolor=${color}:${extra}:x=(w-text_w)/2:y=${y}:enable='between(t\\,${c.start.toFixed(2)}\\,${c.end.toFixed(2)})'`;
+    if (cap.color === 'multi' && cap.style !== 'horror') color = CAPTION_PALETTE[ci % CAPTION_PALETTE.length];
+    const S = c.start.toFixed(2), E = c.end.toFixed(2);
+    // Animated text: each chunk slides up + fades in over its first 0.25s (pop-in)
+    const slide = `40*(1-min(max((t-${S})/0.25\\,0)\\,1))`;
+    const y = `${yBase}+${slide}`;
+    const alpha = `if(lt(t-${S}\\,0.25)\\,(t-${S})/0.25\\,1)`;
+    return `drawtext=${fontOpt}text='${t}':fontsize=${size}:fontcolor=${color}:${extra}:alpha='${alpha}':x=(w-text_w)/2:y=${y}:enable='between(t\\,${S}\\,${E})'`;
   });
 }
 
+
+// V5: one-line multi-color title card (har word ka alag color) as a transparent PNG.
+async function makeTitlePng(text, W, jobId) {
+  const mono = resolveFontFile('dejavu-mono');
+  if (!mono) return null;
+  const words = String(text || '').toUpperCase().replace(/[^A-Z0-9 \-']/g, '').split(/\s+/).filter(Boolean).slice(0, 6);
+  if (!words.length) return null;
+  const line = words.join(' ');
+  let fs = Math.round(W * 0.078);
+  const charW = f => f * 0.602;
+  while (line.length * charW(fs) > W * 0.94 && fs > 20) fs -= 2;
+  const H = Math.round(fs * 2.0);
+  const totalW = line.length * charW(fs);
+  let x = Math.round((W - totalW) / 2);
+  const colors = ['yellow', 'cyan', '0xFF6EC7', 'white', '0x39FF14', 'orange'];
+  const filters = [];
+  words.forEach((w, i) => {
+    filters.push(`drawtext=fontfile='${mono}':text='${escapeDrawtext(w)}':fontsize=${fs}:fontcolor=${colors[i % colors.length]}:borderw=3:bordercolor=black:shadowcolor=black@0.6:shadowx=2:shadowy=2:x=${x}:y=(h-text_h)/2`);
+    x += (w.length + 1) * charW(fs);
+  });
+  const out = path.join(TMP, 'title-' + jobId + '.png');
+  await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}`, '-vf', filters.join(',') + ",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='max(max(r(X,Y),g(X,Y)),b(X,Y))'", '-frames:v', '1', out]);
+  return out;
+}
 // ---------------- Generated SFX track ----------------
 // Synthesizes whoosh (filtered noise sweep), bass hit (55Hz decay), riser
 // (rising tone) with lavfi sources, delays them to the cut point, mixes to wav.
@@ -776,7 +807,7 @@ async function runJob(job, inputPath) {
       const t = escapeDrawtext(plan.title.toUpperCase().slice(0, 60));
       const fontOpt = FONT ? `fontfile='${FONT}':` : '';
       const size = Math.round(W * 0.075);
-      post.push(`drawtext=${fontOpt}text='${t}':fontsize=${size}:fontcolor=white:borderw=3:bordercolor=black:shadowcolor=black@0.6:shadowx=3:shadowy=3:box=1:boxcolor=black@0.35:boxborderw=18:x=(w-text_w)/2:y=h*0.12+20*(1-min(t/0.4\\,1)):enable='between(t\\,0\\,${plan.titleSeconds})'`);
+      post.push(`drawtext=${fontOpt}text='${t}':fontsize=${size}:fontcolor=white:borderw=3:bordercolor=black:shadowcolor=black@0.6:shadowx=3:shadowy=3:box=1:boxcolor=black@0.35:boxborderw=18:alpha='if(lt(t\\,0.3)\\,t/0.3\\,1)':x=(w-text_w)/2:y=h*0.12+46*(1-min(t/0.35\\,1))-8*sin(min(t/0.35\\,1)*3.14159):enable='between(t\\,0\\,${plan.titleSeconds})'`);
     }
     if (plan.flash) {
       if (cutT !== null) post.push(`drawbox=x=0:y=0:w=iw:h=ih:color=white@0.75:t=fill:enable='between(t\\,${cutT}\\,${(cutT + 0.09).toFixed(2)})'`);
@@ -811,7 +842,15 @@ async function runJob(job, inputPath) {
     // Audio graph
     const audioParts = [];
     let audioMap = null;
-    if (meta.hasAudio) {
+    const replaceAudio = !!(job.replaceAudioPath && fs.existsSync(job.replaceAudioPath));
+    const audioIdx = replaceAudio ? 1 : null;
+    const sfxIdx = replaceAudio ? 2 : 1;
+    const hasMainAudio = replaceAudio || meta.hasAudio;
+    if (replaceAudio) {
+      // Official campaign audio applied over the video (source audio replaced)
+      audioParts.push(`[${audioIdx}:a]atrim=0:${effDur.toFixed(2)},asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11[aorig]`);
+      job.audioApplied = true;
+    } else if (meta.hasAudio) {
       if (rampActive) {
         audioParts.push(`[0:a]asplit=3[ap1][ap2][ap3];[ap1]atrim=end=${rampD1},asetpts=PTS-STARTPTS[aa1];[ap2]atrim=start=${rampD1}:end=${rampD2},asetpts=PTS-STARTPTS,atempo=2.0[aa2];[ap3]atrim=start=${rampD2},asetpts=PTS-STARTPTS[aa3];[aa1][aa2][aa3]concat=n=3:v=0:a=1,loudnorm=I=-16:TP=-1.5:LRA=11[aorig]`);
       } else {
@@ -819,9 +858,9 @@ async function runJob(job, inputPath) {
         audioParts.push(`[0:a]${af.join(',')}[aorig]`);
       }
     }
-    if (sfxPath) audioParts.push('[1:a]volume=0.9[asfx]');
-    if (meta.hasAudio && sfxPath) { audioParts.push('[aorig][asfx]amix=inputs=2:duration=first:normalize=0[aout]'); audioMap = '[aout]'; }
-    else if (meta.hasAudio) { audioMap = '[aorig]'; }
+    if (sfxPath) audioParts.push(`[${sfxIdx}:a]volume=0.9[asfx]`);
+    if (hasMainAudio && sfxPath) { audioParts.push('[aorig][asfx]amix=inputs=2:duration=first:normalize=0[aout]'); audioMap = '[aout]'; }
+    else if (hasMainAudio) { audioMap = '[aorig]'; }
     else if (sfxPath) { audioMap = '[asfx]'; }
     if (audioParts.length) fc += ';' + audioParts.join(';');
     const maps = ['-map', '[vout]']; if (audioMap) maps.push('-map', audioMap);
@@ -830,6 +869,7 @@ async function runJob(job, inputPath) {
     const args = ['-y'];
     if (startOffset > 0) args.push('-ss', startOffset.toFixed(2));
     args.push('-i', inputPath);
+    if (replaceAudio) { const aStart = Math.max(0, job.replaceAudioStart || 0); if (aStart > 0) args.push('-ss', aStart.toFixed(2)); args.push('-i', job.replaceAudioPath); }
     if (sfxPath) args.push('-i', sfxPath);
     args.push('-filter_complex', fc, ...maps, '-t', effDur.toFixed(2), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20');
     if (job.bitrateCap) args.push('-maxrate', job.bitrateCap, '-bufsize', '16M');
@@ -837,6 +877,24 @@ async function runJob(job, inputPath) {
     args.push('-movflags', '+faststart', outPath);
     job.ffmpegFilter = fc;
     await run('ffmpeg', args);
+    // V5: multi-color animated title overlay (second pass; failure keeps main render)
+    if (job.multiColorTitle) {
+      try {
+        const png = await makeTitlePng(job.multiColorTitle, W, job.id);
+        if (png) {
+          const tmpOut = path.join(TMP, 'titled-' + job.id + '.mp4');
+          const ofc = `[1:v]fade=t=in:st=0:d=0.3:alpha=1[tp];[0:v][tp]overlay=x=0:y='main_h*0.07+30*(1-min(n/12\\,1))':enable='between(t\\,0\\,2.6)'[v]`;
+          const oargs = ['-y', '-i', outPath, '-loop', '1', '-t', '3', '-i', png, '-filter_complex', ofc, '-map', '[v]'];
+          if (audioMap) oargs.push('-map', '0:a', '-c:a', 'copy');
+          oargs.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20');
+          if (job.bitrateCap) oargs.push('-maxrate', job.bitrateCap, '-bufsize', '16M');
+          oargs.push('-movflags', '+faststart', tmpOut);
+          await run('ffmpeg', oargs);
+          fs.renameSync(tmpOut, outPath);
+          job.multiColorTitleApplied = true;
+        }
+      } catch (e) { job.titleError = String(e.message).slice(0, 200); }
+    }
     const st = fs.statSync(outPath);
     job.status = 'done'; job.output = '/outputs/' + outName; job.outputSize = st.size;
     job.outputMeta = await probe(outPath);
@@ -924,6 +982,7 @@ async function fetchArtistInfluenceBrief(token) {
   const audios = (c.audios || []).filter(a => a && a.enabled !== false && a.url).map(a => ({
     platform: a.platform || '', title: (a.title || '').trim(), url: String(a.url).trim(),
     startSeconds: Number(a.startSeconds) || 0, clipLengthSeconds: Number(a.clipLengthSeconds) || 0,
+    playbackUrl: a.audioPlaybackUrl ? (a.audioPlaybackUrl.startsWith('http') ? a.audioPlaybackUrl : 'https://creatorbrief.artistinfluence.com' + a.audioPlaybackUrl) : '',
   }));
   const folderItems = [];
   for (const f of (c.folderPreviews || [])) for (const it of (f.items || [])) {
@@ -1022,6 +1081,79 @@ async function downloadFolderItem(item, idx) {
   if (!meta.width) { try { fs.unlinkSync(dest); } catch {} throw new Error('Downloaded item is not a video: ' + item.name); }
   return dest;
 }
+
+
+// V5: MIX-UP — kai chhoti clips ko jod kar ek lambi video banana (min length ke liye)
+async function mixSources(parts, tag) {
+  const metas = [];
+  for (const p of parts) metas.push(await probe(p));
+  const inputs = []; const filters = []; const vLabels = []; const aLabels = [];
+  let extra = parts.length;
+  parts.forEach((p, j) => { inputs.push('-i', p); });
+  parts.forEach((p, j) => {
+    const d = Math.max(1, metas[j].duration || 1);
+    filters.push(`[${j}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,trim=duration=${d.toFixed(2)},setpts=PTS-STARTPTS[v${j}]`);
+    vLabels.push(`[v${j}]`);
+    if (metas[j].hasAudio) { filters.push(`[${j}:a]atrim=0:${d.toFixed(2)},asetpts=PTS-STARTPTS,aresample=48000[a${j}]`); }
+    else { inputs.push('-f', 'lavfi', '-t', d.toFixed(2), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000'); filters.push(`[${extra}:a]asetpts=PTS-STARTPTS[a${j}]`); extra++; }
+    aLabels.push(`[a${j}]`);
+  });
+  const inter = parts.map((_, j) => `[v${j}][a${j}]`).join('');
+  const fc = filters.join(';') + ';' + inter + `concat=n=${parts.length}:v=1:a=1[v][a]`;
+  const out = path.join(TMP, 'mix-' + tag + '.mp4');
+  await run('ffmpeg', ['-y', ...inputs, '-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out]);
+  return out;
+}
+// V5: Dropbox source (file link -> direct download; folder link -> zip of the folder)
+async function fetchDropbox(urlStr, campId) {
+  const isFolder = /\/sh\/|\/scl\/fo\//.test(urlStr);
+  if (!isFolder) {
+    const direct = urlStr.replace(/([?&])dl=0/, '$1dl=1') + (urlStr.includes('dl=') ? '' : (urlStr.includes('?') ? '&dl=1' : '?dl=1'));
+    const recId = crypto.randomBytes(6).toString('hex');
+    const dest = path.join(UPLOADS, 'drop-' + recId + '.mp4');
+    await downloadHttp(direct, dest);
+    const meta = await probe(dest);
+    if (!meta.width) { try { fs.unlinkSync(dest); } catch {} throw new Error('That Dropbox link did not give a video file'); }
+    return { items: [], singlePath: dest };
+  }
+  const zipUrl = urlStr.replace(/([?&])dl=[01]/, '$1dl=1') + (urlStr.includes('dl=') ? '' : (urlStr.includes('?') ? '&dl=1' : '?dl=1'));
+  const dir = path.join(TMP, 'dropbox-' + campId); fs.mkdirSync(dir, { recursive: true });
+  const zip = path.join(dir, 'folder.zip');
+  await downloadHttp(zipUrl, zip);
+  await run('unzip', ['-o', '-q', zip, '-d', path.join(dir, 'x')]);
+  const found = [];
+  const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (VIDEO_EXTS.includes(path.extname(e.name).toLowerCase())) found.push(p); } };
+  walk(path.join(dir, 'x'));
+  found.sort();
+  if (!found.length) throw new Error('No videos found in that Dropbox folder');
+  return { items: found.map(p => ({ name: path.basename(p), folder: 'Dropbox', localPath: p, downloadUrl: '', openUrl: '', durationSeconds: 0 })), singlePath: null };
+}
+// V5: no-Drive campaigns — find content videos on YouTube by search (yt-dlp ytsearch)
+function runYtdlpSearch(query, count, campId) {
+  return new Promise(async (resolve, reject) => {
+    if (!YTDLP_BIN) await detectYtdlpOnce();
+    if (!YTDLP_BIN) return reject(new Error('yt-dlp is not installed (needed for video search)'));
+    const tmpl = path.join(UPLOADS, 'search-' + campId + '-%(autoincrement)s.%(ext)s');
+    const args = ['-f', 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best', '--merge-output-format', 'mp4',
+      '--max-filesize', '200M', '--socket-timeout', '30', '--retries', '2', '-o', tmpl, 'ytsearch' + count + ':' + query];
+    const p = spawn(YTDLP_BIN, args); let err = '';
+    const killer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('Video search timed out')); }, FETCH_TIMEOUT * 2);
+    p.stderr.on('data', d => { err = (err + d.toString()).slice(-2000); });
+    p.on('error', e => { clearTimeout(killer); reject(e); });
+    p.on('close', code => { clearTimeout(killer); code === 0 ? resolve() : reject(new Error('Video search failed: ' + err.slice(-500))); });
+  });
+}
+const audioCache = new Map();
+async function downloadOfficialAudio(playbackUrl) {
+  if (!playbackUrl) return null;
+  if (audioCache.has(playbackUrl)) return audioCache.get(playbackUrl);
+  const dest = path.join(TMP, 'audio-' + crypto.randomBytes(6).toString('hex') + '.mp3');
+  await downloadHttp(playbackUrl, dest);
+  const meta = await probe(dest);
+  if (!meta.hasAudio) { try { fs.unlinkSync(dest); } catch {} return null; }
+  audioCache.set(playbackUrl, dest);
+  return dest;
+}
 async function runCampaign(camp) {
   camp.status = 'processing';
   try {
@@ -1031,6 +1163,10 @@ async function runCampaign(camp) {
     let items = []; let singlePath = null;
     const driveUrl = camp.driveUrl || brief.driveUrl || '';
     if (camp.uploadPath) { singlePath = camp.uploadPath; }
+    else if (/dropbox\.com/.test(camp.sourceUrl || driveUrl || '')) {
+      const db = await fetchDropbox(camp.sourceUrl || driveUrl, camp.id);
+      items = db.items; singlePath = db.singlePath;
+    }
     else if (driveUrl && /drive\.google\.com\/drive\/folders\//.test(driveUrl)) {
       if (brief.folderItems && brief.folderItems.length && brief.driveUrl && driveUrl.split('?')[0] === brief.driveUrl.split('?')[0]) items = brief.folderItems.slice();
       if (!items.length) items = await listDriveFolder(driveUrl);
@@ -1039,7 +1175,16 @@ async function runCampaign(camp) {
       const rec = await fetchSource(camp.sourceUrl); singlePath = rec.path;
     } else if (driveUrl) {
       const rec = await fetchSource(driveUrl); singlePath = rec.path;
-    } else throw new Error('No video source: give a Drive folder link, a video link, or upload a video');
+    } else {
+      // V5: brief-only campaign — required content type is searched + downloaded automatically
+      const typeLabel = { 'movie': 'movie edit', 'tv': 'tv show edit', 'meme': 'meme', 'reaction': 'reaction video', 'music-video': 'music video', 'auto': 'edit' }[camp.contentType || 'auto'] || 'edit';
+      const query = (camp.searchQuery || '').trim() || [brief.artist, brief.songTitle || brief.name, typeLabel].filter(Boolean).join(' ');
+      camp.searchQueryUsed = query;
+      await runYtdlpSearch(query, count, camp.id);
+      const found = fs.readdirSync(UPLOADS).filter(f => f.startsWith('search-' + camp.id + '-')).sort();
+      if (!found.length) throw new Error('No videos found for: ' + query);
+      items = found.map(f => ({ name: f, folder: 'YouTube search: ' + query, localPath: path.join(UPLOADS, f), downloadUrl: '', openUrl: '', durationSeconds: 0 }));
+    }
     camp.sourceCount = items.length || 1;
     const editType = (brief.editTypes && brief.editTypes[camp.editTypeIndex]) || (brief.editTypes && brief.editTypes[0]) || null;
     const duration = camp.duration || brief.durationSeconds || 20;
@@ -1050,15 +1195,52 @@ async function runCampaign(camp) {
       const recItem = { index: i, status: 'processing', sourceName: item ? (item.folder ? item.folder + ' / ' : '') + item.name : (camp.sourceName || 'uploaded/linked video'), title: pack.title, captionBlock: pack.captionBlock, music: pack.music, output: null, error: null };
       camp.items.push(recItem);
       try {
+        const minD = camp.minDuration || 15, maxD = Math.max(minD, camp.maxDuration || duration || 20);
         let inputPath = singlePath;
-        if (item) inputPath = await downloadFolderItem(item, i);
+        if (item && item.localPath) inputPath = item.localPath;
+        else if (item) inputPath = await downloadFolderItem(item, i);
+        let srcDur = item && item.durationSeconds ? item.durationSeconds : 0;
+        if (!srcDur && inputPath) srcDur = (await probe(inputPath)).duration || 0;
         const variant = items.length ? 0 : i; // single source -> variants by start offset + template rotation
-        const startOffset = variant * Math.min(8, Math.max(0, duration / 2));
+        let startOffset = (camp.startSecond || 0) + variant * Math.min(8, Math.max(0, duration / 2));
+        let D = Math.min(maxD, Math.max(minD, (srcDur - startOffset) || maxD));
+        if (srcDur && (srcDur - startOffset) < minD) {
+          // Source chhota hai — MIX-UP: agli clips jod kar min length puri karo
+          const seq = [];
+          if (items.length) { for (let k = 0; k < items.length; k++) seq.push(items[(i + k) % items.length]); }
+          const partPaths = [inputPath]; const partNames = [item ? item.name : 'video']; let total = srcDur;
+          let sIdx = 1;
+          while (total < minD && partPaths.length < 5) {
+            if (items.length) {
+              if (sIdx >= seq.length && items.length === 1) { partPaths.push(inputPath); partNames.push(partNames[0] + ' (repeat)'); total += srcDur; }
+              else if (sIdx < seq.length) { const nx = seq[sIdx++]; const np = nx.localPath || await downloadFolderItem(nx, i); const nd = nx.durationSeconds || (await probe(np)).duration || 0; if (nd > 0) { partPaths.push(np); partNames.push(nx.name); total += nd; } }
+              else break;
+            } else { partPaths.push(inputPath); partNames.push(partNames[0] + ' (repeat)'); total += srcDur; }
+          }
+          if (partPaths.length > 1) {
+            inputPath = await mixSources(partPaths, camp.id + '-' + i);
+            startOffset = 0;
+            D = Math.min(maxD, Math.max(minD, total));
+            recItem.mixedFrom = partNames;
+            recItem.sourceName = 'Mix: ' + partNames.join(' + ');
+          }
+        }
+        const pack2 = buildPostingPack(brief, i, item ? item.name : (camp.sourceName || 'video'), D, camp.platform, editType);
+        recItem.title = pack2.title; recItem.captionBlock = pack2.captionBlock; recItem.music = pack2.music; recItem.durationSeconds = D;
         const tpl = camp.template || CAMPAIGN_TEMPLATES[i % CAMPAIGN_TEMPLATES.length];
-        const prompt = `hook in first 2 seconds, hard cut at ${cut} seconds, 3d cut, big title "${pack.onScreenText.replace(/"/g, '')}", sound effects whoosh bass hit, captions`;
-        const plan = parsePrompt(prompt, null, { template: tpl, captionMode: 'title', captionColor: 'yellow', captionStyle: 'outline', captionSize: 'large', captionPos: 'bottom' });
+        const prompt = `hook in first 2 seconds, hard cut at ${cut} seconds, 3d cut, sharpen, big title "${pack.onScreenText.replace(/"/g, '')}", sound effects whoosh bass hit, captions`;
+        // V5: apply the brief's official audio over the video (its own start time)
+        let replaceAudioPath = null, replaceAudioStart = 0;
+        const pickedA = pickAudioFor(item ? item.name : (camp.sourceName || ''), brief, camp.platform);
+        if (pickedA && pickedA.primary && pickedA.primary.playbackUrl) {
+          try { replaceAudioPath = await downloadOfficialAudio(pickedA.primary.playbackUrl); replaceAudioStart = Number(pickedA.primary.startSeconds) || 0; } catch (e) { recItem.audioNote = 'Official audio download failed — source audio kept'; }
+        }
+        if (replaceAudioPath) recItem.audioApplied = true; else if (!recItem.audioNote) recItem.audioNote = 'Is brief ke audio ka playable file nahi mila — video ki apni audio rakhi gayi hai (posting par official audio link se lagana hoga)';
+        const plan = parsePrompt(prompt, null, { template: tpl, captionMode: 'custom', captionText: pack2.onScreenText, captionColor: 'multi', captionStyle: 'outline', captionSize: 'large', captionPos: 'bottom' });
+        plan.title = null; // title ab multi-color animated PNG se ayega (neeche overlay)
+        plan.steps.push('Multi-color animated title (har word alag color) + multi-color animated captions');
         const jobId = crypto.randomBytes(6).toString('hex');
-        const job = { id: jobId, status: 'queued', plan, prompt, preset: null, template: plan.template, sourceType: 'campaign', duration, format: '9:16', createdAt: new Date().toISOString(), output: null, error: null, startOffset, bitrateCap: '8M' };
+        const job = { id: jobId, status: 'queued', plan, prompt, preset: null, template: plan.template, sourceType: 'campaign', duration: D, format: '9:16', createdAt: new Date().toISOString(), output: null, error: null, startOffset, bitrateCap: '8M', replaceAudioPath, replaceAudioStart, multiColorTitle: pack2.onScreenText };
         jobs.set(jobId, job);
         await runJob(job, inputPath);
         if (job.status !== 'done') throw new Error(job.error || 'render failed');
@@ -1184,6 +1366,8 @@ const server = http.createServer(async (req, res) => {
           duration: Math.min(60, Math.max(5, parseFloat(fields.duration) || brief.durationSeconds || 20)),
           driveUrl: fields.driveUrl || '', sourceUrl: fields.sourceUrl || '', uploadPath, sourceName,
           platform: fields.platform || 'Instagram', editTypeIndex: Math.max(0, parseInt(fields.editTypeIndex) || 0),
+          startSecond: Math.max(0, parseFloat(fields.startSecond) || 0), contentType: fields.contentType || 'auto', searchQuery: fields.searchQuery || '',
+          minDuration: Math.min(60, Math.max(5, parseFloat(fields.minDuration) || 15)), maxDuration: Math.min(90, Math.max(5, parseFloat(fields.maxDuration) || parseFloat(fields.duration) || 20)),
           template: fields.template || '' };
         campaignJobs.set(campId, camp);
         runCampaign(camp);
