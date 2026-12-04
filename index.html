@@ -483,7 +483,7 @@ $('cmpReadBrief').onclick = async () => {
       (b.themes && b.themes.length ? '<br><br><b>Themes / Edit Types:</b> ' + esc(b.themes.join(' | ')) : '') +
       (b.editTypes && b.editTypes.length ? '<br>' + b.editTypes.map((e, i) => '<br><b>Edit Type ' + (i + 1) + ': ' + esc(e.title) + '</b>' + ((e.howToMake && e.howToMake.length) ? '<br>' + e.howToMake.map(x => '• ' + esc(x)).join('<br>') : '') + (e.onScreen ? '<br>On-screen: ' + esc(e.onScreen) : '')).join('') : '') +
       (b.doList && b.doList.length ? '<br><br><b>✅ DO:</b><br>' + b.doList.map(x => '• ' + esc(x)).join('<br>') : '') +
-      (b.dontList && b.dontList.length ? '<br><br><b>🚫 DON'T:</b><br>' + b.dontList.map(x => '• ' + esc(x)).join('<br>') : '') +
+      (b.dontList && b.dontList.length ? '<br><br><b>🚫 DO NOT:</b><br>' + b.dontList.map(x => '• ' + esc(x)).join('<br>') : '') +
       (b.captionStarters && b.captionStarters.length ? '<br><br><b>Caption Starters:</b><br>' + b.captionStarters.map(x => '• ' + esc(x)).join('<br>') : '') +
       (b.creativeThesis ? '<br><br><b>Creative Direction:</b> ' + esc(String(b.creativeThesis).slice(0, 600)) : '');
     $('cmpBriefStatus').innerHTML = '✅ Brief parh liya gaya. Ab neeche count check karke <b>Campaign Start</b> dabao.';
