@@ -116,3 +116,14 @@ Uploads/outputs are stored on local disk (`uploads/`, `outputs/`) and are **ephe
 - One cut point (the main cut, default 3s) gets the 3D-cut/SFX/flash treatment per render. The velocity ramp is a 3-segment ramp (not per-frame continuous), and it is skipped when a 3D cut is also used.
 - Glitch is applied as timed pulses, not a constant shift (a constant RGB shift looks like a broken file, not an edit).
 - Rendering is CPU-based; long/large videos are slower on small cloud plans. Film grain increases output file size.
+
+## V4 — Campaign Mode (Brief + Drive → Ready-to-Post Pack)
+
+New top section in the app, modelled on the WhatsApp brief workflow:
+
+1. Paste a **brief link** (Artist Influence / ClipCash briefs are read through the site's own public brief data — exact artist, song, hashtags, tags, caption, official TikTok + Instagram audio links with start times, edit types, deadline, payout and the Drive folder's video list) — or paste the brief text if a link fails.
+2. Paste the **Google Drive folder link** (auto-filled from the brief; generic public folders are listed directly, sub-folders included) — or give one video link / upload one video.
+3. Set **how many videos** you want and press start. Each video is edited to the brief: hook in the first 2 seconds, hard 3D cut at the brief's cut point, on-screen song title, word-by-word captions, generated SFX, template effects (auto-rotated per video), 9:16, capped at 8 Mbps so downloads stay phone-friendly.
+4. Per video you get the full posting pack: the **video** (player + download), a separate **Title** with a Copy button, the **Music** line (official audio name, platform, Start–End timing, and buttons that open the Instagram / TikTok audio page), and **one copy-paste Caption block** (caption + hashtags + tags together) with a Copy button.
+
+New API: `POST /api/brief` (read + parse a brief), `POST /api/campaign` (start a campaign job), `GET /api/campaigns/:id` (progress + posting packs). Single-source campaigns create variants (different start offset + template per video).

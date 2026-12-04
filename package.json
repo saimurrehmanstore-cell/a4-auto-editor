@@ -1,1 +1,15 @@
-{"dependencies":{},"description":"A4 Auto Editor — give a video (upload, YouTube, Google Drive or any link), write one text prompt, get an advanced automatically edited video with auto captions (3D curves, 3D cuts, generated sound effects, animations; FFmpeg render engine, no paid APIs required).","engines":{"node":">=18"},"main":"server.js","name":"a4-auto-editor","private":true,"scripts":{"start":"node server.js"},"type":"commonjs","version":"3.0.0"}
+{
+  "dependencies": {},
+  "description": "A4 Auto Editor \u2014 Campaign Mode: give a brief link + Drive folder, get N requirement-based edited videos with a ready-to-post pack (title, official audio link + timing, one copy-paste caption block). Plus single-video Ultra editing from upload / YouTube / Drive / any link.",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "a4-auto-editor",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "type": "commonjs",
+  "version": "4.0.0"
+}

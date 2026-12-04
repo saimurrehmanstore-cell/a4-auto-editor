@@ -1,3 +1,4 @@
+// A4 Auto Editor V4 (V4 adds CAMPAIGN MODE: brief link + Drive folder -> N edited videos + ready-to-post pack)
 // A4 Auto Editor V3 — zero-dependency Node server (built-in modules only)
 // Upload video + ONE text prompt -> advanced automatic edit rendered with FFmpeg.
 // V2 adds: TEMPLATES system (one-tap full edits), visible EFFECT toggles that
@@ -29,7 +30,7 @@ const TMP = path.join(ROOT, 'data', 'tmp');
 for (const d of [UPLOADS, OUTPUTS, TMP]) fs.mkdirSync(d, { recursive: true });
 const PORT = process.env.PORT || 3000;
 const MAX_UPLOAD = 500 * 1024 * 1024;
-const VERSION = '3.0';
+const VERSION = '4.0';
 // V3 fetch limits
 const MAX_FETCH = 200 * 1024 * 1024;          // 200MB cap for downloaded sources
 const FETCH_TIMEOUT = 120 * 1000;             // 120s per download / yt-dlp run
@@ -705,7 +706,9 @@ async function runJob(job, inputPath) {
   try {
     const meta = await probe(inputPath);
     const [W, H] = FORMATS[job.format] || FORMATS['9:16'];
-    const duration = Math.min(job.duration, meta.duration || job.duration);
+    const startOffset = Math.max(0, Math.min(job.startOffset || 0, Math.max(0, (meta.duration || 0) - (job.duration + 2))));
+    job.usedStartOffset = startOffset;
+    const duration = Math.min(job.duration, Math.max(1, (meta.duration || job.duration) - startOffset));
     const plan = job.plan;
     const cutAt = plan.hardCutAt !== null ? Math.min(plan.hardCutAt, duration - 1.6) : null;
     const useCut = plan.threeDCut && cutAt !== null && cutAt > 1 && duration > cutAt + 1.5;
@@ -824,9 +827,12 @@ async function runJob(job, inputPath) {
     const maps = ['-map', '[vout]']; if (audioMap) maps.push('-map', audioMap);
 
     const outName = `edited-${job.id}.mp4`; const outPath = path.join(OUTPUTS, outName);
-    const args = ['-y', '-i', inputPath];
+    const args = ['-y'];
+    if (startOffset > 0) args.push('-ss', startOffset.toFixed(2));
+    args.push('-i', inputPath);
     if (sfxPath) args.push('-i', sfxPath);
     args.push('-filter_complex', fc, ...maps, '-t', effDur.toFixed(2), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20');
+    if (job.bitrateCap) args.push('-maxrate', job.bitrateCap, '-bufsize', '16M');
     if (audioMap) args.push('-c:a', 'aac', '-b:a', '160k');
     args.push('-movflags', '+faststart', outPath);
     job.ffmpegFilter = fc;
@@ -838,6 +844,230 @@ async function runJob(job, inputPath) {
   } catch (e) {
     job.status = 'error'; job.error = String(e.message || e).slice(0, 1500);
   }
+}
+
+// ---------------- V4: CAMPAIGN MODE (Brief + Drive -> ready-to-post pack) ----------------
+// Reads a campaign brief the way the WhatsApp workflow does:
+//  - Artist Influence / ClipCash briefs (creatorbrief.artistinfluence.com):
+//    read through the site's own public brief data (campaigns.publicBrief),
+//    which gives the EXACT artist, song, hashtags, tags, caption, official
+//    TikTok + Instagram audio links with their start times, edit types,
+//    do/don't lists and the Drive folder's video list with download links.
+//  - Any other brief link: the page text is fetched and parsed.
+//  - Pasted brief text: parsed the same way.
+// Then it downloads the Drive folder videos (or one uploaded / linked video),
+// renders one edit per video (hook in first 2s, hard 3D cut at the brief's
+// cut point, on-screen song title, captions, SFX, effects) and builds the
+// posting pack per video: separate Title (copy button), Music line with the
+// official audio link + start-end timing (button opens the audio page),
+// and ONE copy-paste Caption block (caption + hashtags + tags together).
+const briefs = new Map();       // briefId -> normalized brief
+const campaignJobs = new Map(); // campaignId -> campaign record
+
+function fmtTime(s) { s = Math.max(0, Math.round(Number(s) || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function fetchTextUrl(urlStr, maxBytes = 3 * 1024 * 1024, redirectsLeft = 5) {
+  return new Promise(async (resolve, reject) => {
+    let u; try { u = new URL(urlStr); await assertPublicUrl(u); } catch (e) { return reject(e); }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.get(u, { headers: { 'User-Agent': 'Mozilla/5.0 (A4AutoEditor/4.0)', 'Accept': 'application/json,text/html,*/*' }, timeout: FETCH_TIMEOUT }, resp => {
+      if ([301, 302, 303, 307, 308].includes(resp.statusCode) && resp.headers.location) {
+        resp.resume(); if (redirectsLeft <= 0) return reject(new Error('Too many redirects'));
+        return resolve(fetchTextUrl(new URL(resp.headers.location, u).toString(), maxBytes, redirectsLeft - 1));
+      }
+      if (resp.statusCode !== 200) { resp.resume(); return reject(new Error('Fetch failed: HTTP ' + resp.statusCode)); }
+      const chunks = []; let bytes = 0;
+      resp.on('data', c => { bytes += c.length; if (bytes > maxBytes) { req.destroy(new Error('Page too large')); } else chunks.push(c); });
+      resp.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      resp.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('Fetch timed out')));
+    req.on('error', reject);
+  });
+}
+function stripHtml(html) {
+  return String(html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+}
+// Parse any brief TEXT into the normalized shape (used for generic links + paste).
+function parseBriefText(text, sourceUrl) {
+  const t = String(text || '');
+  const hashtags = [...new Set((t.match(/#[A-Za-z0-9_]+/g) || []))];
+  const tags = [...new Set((t.match(/@[A-Za-z0-9_.]+/g) || []))];
+  const urls = [...new Set((t.match(/https?:\/\/[^\s"'<>\]]+/g) || []).map(u => u.replace(/[.,)]+$/, '')))];
+  const audios = [];
+  for (const u of urls) {
+    if (/instagram\.com\/reels\/audio\//i.test(u)) audios.push({ platform: 'Instagram', title: '', url: u, startSeconds: 0 });
+    else if (/tiktok\.com\/music\//i.test(u)) audios.push({ platform: 'TikTok', title: '', url: u, startSeconds: 0 });
+  }
+  const driveUrl = urls.find(u => /drive\.google\.com\/drive\/folders\//.test(u)) || urls.find(u => /drive\.google\.com/.test(u)) || '';
+  const cutM = t.match(/cut\s*(?:at|point)?\s*\+?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|second)/i);
+  const durM = t.match(/(\d{2,3})\s*(?:s|sec|seconds)\b/i);
+  const lines = t.split(/[\n\r]+/).map(x => x.trim()).filter(Boolean);
+  const captionBase = lines.filter(l => !/https?:\/\//.test(l) && !/#/.test(l) && l.length >= 8).sort((a, b) => b.length - a.length)[0] || '';
+  return {
+    source: sourceUrl ? 'link' : 'pasted-text', sourceUrl: sourceUrl || '', name: lines[0] ? lines[0].slice(0, 80) : 'Campaign', captionBase: captionBase.slice(0, 160),
+    artist: '', songTitle: '', hashtags, tags, captionText: '', payout: null, endDate: '',
+    driveUrl, audios, editTypes: [], doList: [], dontList: [], captionStarters: [],
+    audioRule: '', creativeThesis: '', themes: [], folderItems: [],
+    cutSeconds: cutM ? parseFloat(cutM[1]) : 3, durationSeconds: durM ? parseInt(durM[1]) : 20,
+    rawText: t.slice(0, 20000),
+  };
+}
+// Read an Artist Influence brief through its own public data endpoint.
+async function fetchArtistInfluenceBrief(token) {
+  const input = encodeURIComponent(JSON.stringify({ json: { token } }));
+  const txt = await fetchTextUrl('https://creatorbrief.artistinfluence.com/api/trpc/campaigns.publicBrief?input=' + input, 6 * 1024 * 1024);
+  const data = JSON.parse(txt);
+  const root = data && data.result && data.result.data && data.result.data.json;
+  if (!root || !root.campaign) throw new Error('Brief data not found — the link may be old or switched off');
+  const c = root.campaign, g = root.guideline || {};
+  const audios = (c.audios || []).filter(a => a && a.enabled !== false && a.url).map(a => ({
+    platform: a.platform || '', title: (a.title || '').trim(), url: String(a.url).trim(),
+    startSeconds: Number(a.startSeconds) || 0, clipLengthSeconds: Number(a.clipLengthSeconds) || 0,
+  }));
+  const folderItems = [];
+  for (const f of (c.folderPreviews || [])) for (const it of (f.items || [])) {
+    if (it && it.kind === 'video' && it.downloadUrl) folderItems.push({ id: it.id, name: it.name, folder: it.folder || '', downloadUrl: it.downloadUrl, openUrl: it.openUrl || '', durationSeconds: Number(it.durationSeconds) || 0 });
+  }
+  const ruleText = [g.audioRule || '', c.clientDirection || ''].join(' ');
+  const cutM = ruleText.match(/\+?\s*(\d+(?:\.\d+)?)\s*[- ]?second/i);
+  return {
+    source: 'artist-influence', sourceUrl: 'https://creatorbrief.artistinfluence.com/brief/' + token,
+    name: (c.name || '').trim(), artist: (c.artist || '').trim(), songTitle: (c.songTitle || '').trim(),
+    hashtags: c.hashtags || [], tags: c.tags || [], captionText: (c.captionText || '').trim(),
+    payout: c.payout != null ? c.payout : null, endDate: c.endDate || '',
+    driveUrl: c.editRepoUrl || c.approvedContentDriveUrl || '',
+    audios, editTypes: (g.editTypes || []).map(e => ({ title: e.title || '', onScreen: e.onScreen || '', howToMake: (e.howToMake || []).filter(Boolean) })),
+    doList: g.doList || [], dontList: g.dontList || [], captionStarters: (g.captionStarters || []).filter(Boolean),
+    audioRule: g.audioRule || '', creativeThesis: g.creativeThesis || c.clientDirection || '',
+    themes: c.themes || [], folderItems,
+    cutSeconds: cutM ? parseFloat(cutM[1]) : 3, durationSeconds: 20, rawText: '',
+  };
+}
+async function readBrief(briefUrl, briefText) {
+  if (briefUrl) {
+    const u = new URL(briefUrl);
+    await assertPublicUrl(u);
+    const m = u.pathname.match(/\/brief\/([A-Za-z0-9_-]{12,})/);
+    if (/creatorbrief\.artistinfluence\.com$/i.test(u.hostname) && m) return fetchArtistInfluenceBrief(m[1]);
+    const html = await fetchTextUrl(briefUrl);
+    return parseBriefText(stripHtml(html), briefUrl);
+  }
+  if (briefText && briefText.trim()) return parseBriefText(briefText, '');
+  throw new Error('Give a brief link or paste the brief text');
+}
+// List a PUBLIC Drive folder (embedded view), recursing into sub-folders (depth 2, cap 80 files).
+async function listDriveFolder(folderUrl, depth = 0, seen = new Set()) {
+  const idM = String(folderUrl).match(/folders\/([a-zA-Z0-9_-]{10,})/);
+  if (!idM) throw new Error('That is not a Drive folder link');
+  if (seen.has(idM[1])) return [];
+  seen.add(idM[1]);
+  const html = await fetchTextUrl('https://drive.google.com/embeddedfolderview?id=' + idM[1] + '#grid', 4 * 1024 * 1024);
+  const entries = [];
+  const re = /href="(https:\/\/drive\.google\.com\/(?:file\/d\/([a-zA-Z0-9_-]{10,})|drive\/folders\/([a-zA-Z0-9_-]{10,}))[^^"]*)"[^>]*>[\s\S]{0,1500}?flip-entry-title">([^<]+)/g;
+  let mm;
+  while ((mm = re.exec(html)) !== null) {
+    if (mm[2]) entries.push({ kind: 'file', id: mm[2], name: mm[4].trim() });
+    else if (mm[3] && depth < 2) entries.push({ kind: 'folder', id: mm[3], name: mm[4].trim() });
+  }
+  let files = entries.filter(e => e.kind === 'file').map(e => ({ id: e.id, name: e.name, folder: '', downloadUrl: '', openUrl: 'https://drive.google.com/file/d/' + e.id + '/view', durationSeconds: 0 }));
+  for (const sub of entries.filter(e => e.kind === 'folder')) {
+    if (files.length >= 80) break;
+    try { const subFiles = await listDriveFolder('https://drive.google.com/drive/folders/' + sub.id, depth + 1, seen); for (const sf of subFiles) { sf.folder = sub.name + (sf.folder ? ' / ' + sf.folder : ''); files.push(sf); } } catch {}
+  }
+  return files.slice(0, 80);
+}
+function pickAudioFor(itemName, brief, platformPref) {
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ');
+  const nameWords = new Set(norm(itemName).split(' ').filter(w => w.length > 2));
+  let best = null, bestScore = -1;
+  for (const a of (brief.audios || [])) {
+    const tw = norm(a.title).split(' ').filter(w => w.length > 2);
+    let score = tw.filter(w => nameWords.has(w)).length;
+    if (platformPref && a.platform === platformPref) score += 0.5;
+    if (score > bestScore) { bestScore = score; best = a; }
+  }
+  if (!best) return null;
+  const pair = (brief.audios || []).filter(a => a.title && best.title && a.title.toLowerCase() === best.title.toLowerCase());
+  return { primary: best, all: pair.length ? pair : [best] };
+}
+const CAMPAIGN_TEMPLATES = ['cinematic-ultra', 'glitch-rgb', 'velocity-ramp', 'spread-out-reveal'];
+function buildPostingPack(brief, idx, itemName, duration, platformPref, editType) {
+  const picked = pickAudioFor(itemName, brief, platformPref);
+  const audio = picked ? picked.primary : null;
+  const start = audio ? (Number(audio.startSeconds) || 0) : 0;
+  const end = start + duration;
+  const songName = (audio && audio.title) || brief.songTitle || brief.name || 'Original Sound';
+  const titleParts = [];
+  if (brief.artist) titleParts.push(brief.artist);
+  if (songName) titleParts.push(songName);
+  if (editType && editType.title) titleParts.push(editType.title);
+  const title = (titleParts.join(' — ') || 'Campaign Edit') + ' | Video ' + (idx + 1);
+  let captionBase = brief.captionText || brief.captionBase || '';
+  if (!captionBase && brief.captionStarters && brief.captionStarters.length) captionBase = brief.captionStarters[idx % brief.captionStarters.length];
+  if (!captionBase) captionBase = (brief.artist ? brief.artist + ' — ' : '') + songName;
+  const captionBlock = [captionBase, (brief.hashtags || []).join(' '), (brief.tags || []).join(' ')].filter(x => x && x.trim()).join(' ').replace(/\s+/g, ' ').trim();
+  return {
+    title, captionBlock,
+    music: audio ? { name: songName, platform: audio.platform, url: audio.url, startSeconds: start, endSeconds: end, timing: fmtTime(start) + ' – ' + fmtTime(end), all: picked.all } : { name: songName, platform: '', url: '', startSeconds: 0, endSeconds: duration, timing: fmtTime(0) + ' – ' + fmtTime(duration), all: [] },
+    onScreenText: songName,
+  };
+}
+async function downloadFolderItem(item, idx) {
+  const id = crypto.randomBytes(6).toString('hex');
+  const dest = path.join(UPLOADS, 'camp-' + id + '.mp4');
+  if (item.downloadUrl) { await downloadHttp(item.downloadUrl, dest); }
+  else { const rec = await fetchSource(item.openUrl); return rec.path; }
+  const meta = await probe(dest);
+  if (!meta.width) { try { fs.unlinkSync(dest); } catch {} throw new Error('Downloaded item is not a video: ' + item.name); }
+  return dest;
+}
+async function runCampaign(camp) {
+  camp.status = 'processing';
+  try {
+    const brief = camp.brief;
+    const count = camp.count;
+    // ---- collect source items ----
+    let items = []; let singlePath = null;
+    const driveUrl = camp.driveUrl || brief.driveUrl || '';
+    if (camp.uploadPath) { singlePath = camp.uploadPath; }
+    else if (driveUrl && /drive\.google\.com\/drive\/folders\//.test(driveUrl)) {
+      if (brief.folderItems && brief.folderItems.length && brief.driveUrl && driveUrl.split('?')[0] === brief.driveUrl.split('?')[0]) items = brief.folderItems.slice();
+      if (!items.length) items = await listDriveFolder(driveUrl);
+      if (!items.length) throw new Error('No videos found in that Drive folder — make sure it is shared as "Anyone with the link"');
+    } else if (camp.sourceUrl) {
+      const rec = await fetchSource(camp.sourceUrl); singlePath = rec.path;
+    } else if (driveUrl) {
+      const rec = await fetchSource(driveUrl); singlePath = rec.path;
+    } else throw new Error('No video source: give a Drive folder link, a video link, or upload a video');
+    camp.sourceCount = items.length || 1;
+    const editType = (brief.editTypes && brief.editTypes[camp.editTypeIndex]) || (brief.editTypes && brief.editTypes[0]) || null;
+    const duration = camp.duration || brief.durationSeconds || 20;
+    const cut = brief.cutSeconds || 3;
+    for (let i = 0; i < count; i++) {
+      const item = items.length ? items[i % items.length] : null;
+      const pack = buildPostingPack(brief, i, item ? item.name : (camp.sourceName || 'video'), duration, camp.platform, editType);
+      const recItem = { index: i, status: 'processing', sourceName: item ? (item.folder ? item.folder + ' / ' : '') + item.name : (camp.sourceName || 'uploaded/linked video'), title: pack.title, captionBlock: pack.captionBlock, music: pack.music, output: null, error: null };
+      camp.items.push(recItem);
+      try {
+        let inputPath = singlePath;
+        if (item) inputPath = await downloadFolderItem(item, i);
+        const variant = items.length ? 0 : i; // single source -> variants by start offset + template rotation
+        const startOffset = variant * Math.min(8, Math.max(0, duration / 2));
+        const tpl = camp.template || CAMPAIGN_TEMPLATES[i % CAMPAIGN_TEMPLATES.length];
+        const prompt = `hook in first 2 seconds, hard cut at ${cut} seconds, 3d cut, big title "${pack.onScreenText.replace(/"/g, '')}", sound effects whoosh bass hit, captions`;
+        const plan = parsePrompt(prompt, null, { template: tpl, captionMode: 'title', captionColor: 'yellow', captionStyle: 'outline', captionSize: 'large', captionPos: 'bottom' });
+        const jobId = crypto.randomBytes(6).toString('hex');
+        const job = { id: jobId, status: 'queued', plan, prompt, preset: null, template: plan.template, sourceType: 'campaign', duration, format: '9:16', createdAt: new Date().toISOString(), output: null, error: null, startOffset, bitrateCap: '8M' };
+        jobs.set(jobId, job);
+        await runJob(job, inputPath);
+        if (job.status !== 'done') throw new Error(job.error || 'render failed');
+        recItem.status = 'done'; recItem.output = job.output; recItem.outputSize = job.outputSize; recItem.jobId = jobId; recItem.planSteps = plan.steps;
+      } catch (e) { recItem.status = 'error'; recItem.error = String(e.message || e).slice(0, 600); }
+    }
+    camp.status = camp.items.some(x => x.status === 'done') ? 'done' : 'error';
+    if (camp.status === 'error') camp.error = 'All videos failed — see each item for its error';
+  } catch (e) { camp.status = 'error'; camp.error = String(e.message || e).slice(0, 800); }
 }
 
 // ---------------- HTTP ----------------
@@ -870,7 +1100,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(path.join(ROOT, 'index.html')));
     }
-    if (url.pathname === '/api/health') { if (!YTDLP_OK) detectYtdlpOnce(); return json(res, 200, { ok: true, app: 'A4 Auto Editor', version: VERSION, ffmpeg: FFMPEG_OK, ytdlp: YTDLP_OK, whisper: !!process.env.OPENAI_API_KEY, font: FONT ? path.basename(FONT) : 'default', fonts: Object.keys(FONT_FILES), sources: ['upload', 'youtube', 'drive', 'direct'], presets: Object.keys(PRESETS), templates: TEMPLATES.length, effects: EFFECTS }); }
+    if (url.pathname === '/api/health') { if (!YTDLP_OK) detectYtdlpOnce(); return json(res, 200, { ok: true, app: 'A4 Auto Editor', version: VERSION, ffmpeg: FFMPEG_OK, ytdlp: YTDLP_OK, whisper: !!process.env.OPENAI_API_KEY, font: FONT ? path.basename(FONT) : 'default', fonts: Object.keys(FONT_FILES), sources: ['upload', 'youtube', 'drive', 'direct'], campaign: true, briefReader: true, driveFolder: true, presets: Object.keys(PRESETS), templates: TEMPLATES.length, effects: EFFECTS }); }
     if (url.pathname === '/api/source-info' && req.method === 'GET') {
       const raw = url.searchParams.get('url') || '';
       const type = detectSourceType(raw);
@@ -922,6 +1152,47 @@ const server = http.createServer(async (req, res) => {
       jobs.set(id, job); runJob(job, inputPath);
       return json(res, 202, { jobId: id, status: job.status, plan });
     }
+    // ---------------- V4 Campaign Mode routes ----------------
+    if (url.pathname === '/api/brief' && req.method === 'POST') {
+      const j = await readJsonBody(req);
+      try {
+        const brief = await readBrief(j.url || '', j.text || '');
+        const id = crypto.randomBytes(6).toString('hex');
+        briefs.set(id, brief);
+        return json(res, 200, { briefId: id, brief: { ...brief, rawText: undefined, folderItems: brief.folderItems ? brief.folderItems.slice(0, 80) : [] } });
+      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
+    }
+    if (url.pathname === '/api/campaign' && req.method === 'POST') {
+      let fields = {}, file = null;
+      const cct = req.headers['content-type'] || '';
+      if (cct.includes('application/json')) { fields = await readJsonBody(req); }
+      else { const mp = await parseMultipart(req); fields = mp.fields; file = mp.file; }
+      try {
+        let brief = null;
+        if (fields.briefId && briefs.get(String(fields.briefId))) brief = briefs.get(String(fields.briefId));
+        else brief = await readBrief(fields.briefUrl || '', fields.briefText || '');
+        const campId = crypto.randomBytes(6).toString('hex');
+        let uploadPath = null, sourceName = '';
+        if (file) {
+          const ext = (path.extname(file.filename) || '.mp4').toLowerCase();
+          if (!VIDEO_EXTS.includes(ext)) return json(res, 400, { error: 'Only mp4/mov/mkv/webm allowed' });
+          uploadPath = path.join(UPLOADS, 'campup-' + campId + ext);
+          fs.writeFileSync(uploadPath, file.data); sourceName = file.filename;
+        }
+        const camp = { id: campId, status: 'queued', brief, items: [], error: null, createdAt: new Date().toISOString(),
+          count: Math.min(10, Math.max(1, parseInt(fields.count) || 3)),
+          duration: Math.min(60, Math.max(5, parseFloat(fields.duration) || brief.durationSeconds || 20)),
+          driveUrl: fields.driveUrl || '', sourceUrl: fields.sourceUrl || '', uploadPath, sourceName,
+          platform: fields.platform || 'Instagram', editTypeIndex: Math.max(0, parseInt(fields.editTypeIndex) || 0),
+          template: fields.template || '' };
+        campaignJobs.set(campId, camp);
+        runCampaign(camp);
+        return json(res, 202, { campaignId: campId, status: camp.status, briefName: brief.name, count: camp.count });
+      } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
+    }
+    const cm = url.pathname.match(/^\/api\/campaigns\/([a-f0-9]+)$/);
+    if (cm) { const camp = campaignJobs.get(cm[1]); if (!camp) return json(res, 404, { error: 'Campaign not found' }); return json(res, 200, { id: camp.id, status: camp.status, error: camp.error, count: camp.count, sourceCount: camp.sourceCount || null, brief: { name: camp.brief.name, artist: camp.brief.artist, songTitle: camp.brief.songTitle, hashtags: camp.brief.hashtags, endDate: camp.brief.endDate }, items: camp.items }); }
+
     const jm = url.pathname.match(/^\/api\/jobs\/([a-f0-9]+)$/);
     if (jm) { const job = jobs.get(jm[1]); if (!job) return json(res, 404, { error: 'Job not found' }); return json(res, 200, job); }
     if (url.pathname.startsWith('/outputs/')) {

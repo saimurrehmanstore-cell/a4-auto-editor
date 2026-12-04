@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>A4 Auto Editor — Ultra</title>
+<title>A4 Auto Editor — Ultra + Campaign Mode</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#e8edf5;min-height:100vh;
@@ -102,6 +102,40 @@
       <span class="badge cyan">SPREAD OUT</span><span class="badge red">VELOCITY</span><span class="badge">AUTO SFX</span>
       <span class="badge cyan">YOUTUBE / DRIVE LINKS</span><span class="badge">AUTO CAPTIONS</span>
     </div>
+  </div>
+
+  <!-- ================= V4 CAMPAIGN MODE ================= -->
+  <div class="card" style="border-color:#ff2a4d;box-shadow:0 0 26px rgba(255,42,77,.25),0 12px 34px rgba(0,0,0,.5)">
+    <div class="step red">🎯 Campaign Mode — Brief Link + Drive Link = Ready Videos</div>
+    <p class="hint" style="margin-top:0">Bilkul WhatsApp wale system jaisa: <b>brief ka link</b> do, <b>Drive folder ka link</b> do, batao <b>kitni videos</b> chahiye — app brief ki saari requirements khud parhega (hook, cut, hashtags, tags, caption, official TikTok/Instagram audio + timing) aur har video ready-to-post bana dega.</p>
+    <label>Brief Link (Artist Influence / ClipCash ya koi bhi campaign brief)</label>
+    <input type="url" id="cmpBriefUrl" placeholder="https://creatorbrief.artistinfluence.com/brief/...">
+    <button type="button" id="cmpReadBrief" style="background:linear-gradient(90deg,#7c3aed,#ff2a4d);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;font-weight:800;cursor:pointer;margin-top:10px">🤖 Read Brief — AI</button>
+    <div id="cmpBriefStatus" class="hint" style="margin-top:8px"></div>
+    <div id="cmpBriefBox" style="display:none;background:#070a14;border:1px dashed #4c1d95;border-radius:10px;padding:12px 16px;margin-top:10px;font-size:14px;color:#cbd5e1"></div>
+    <details style="margin-top:10px">
+      <summary class="hint" style="cursor:pointer">Brief link kaam na kare to brief ka text yahan paste kar do</summary>
+      <textarea id="cmpBriefText" placeholder="Poora brief text paste karo — hashtags, tags, audio links, Drive link sab isi mein ho to app parh lega…" style="margin-top:8px"></textarea>
+    </details>
+    <label>Google Drive Folder Link (videos wali folder — brief se khud bhar jayegi)</label>
+    <input type="url" id="cmpDriveUrl" placeholder="https://drive.google.com/drive/folders/...">
+    <div class="row">
+      <div><label>Ya ek Video Link (YouTube / direct)</label><input type="url" id="cmpSourceUrl" placeholder="https://..."></div>
+      <div><label>Ya Video Upload karo</label><input type="file" id="cmpFile" accept="video/*,.mkv"></div>
+    </div>
+    <div class="row">
+      <div><label>Kitni Videos Chahiye? (Output Count)</label><input type="number" id="cmpCount" value="3" min="1" max="10"></div>
+      <div><label>Har Video ki Length (seconds)</label><input type="number" id="cmpDuration" value="20" min="5" max="60"></div>
+      <div><label>Platform (Audio ke liye)</label><select id="cmpPlatform"><option value="Instagram" selected>Instagram</option><option value="TikTok">TikTok</option></select></div>
+    </div>
+    <div class="row">
+      <div><label>Edit Type (brief se)</label><select id="cmpEditType"><option value="0">Auto (brief ka pehla edit type)</option></select></div>
+      <div><label>Template Style</label><select id="cmpTemplate"><option value="">Auto Rotate (har video alag style)</option><option value="cinematic-ultra">Cinematic Ultra</option><option value="glitch-rgb">Glitch RGB</option><option value="velocity-ramp">Velocity Ramp</option><option value="spread-out-reveal">Spread Out Reveal</option><option value="ultra-3d-horror">Ultra 3D Horror</option></select></div>
+    </div>
+    <div style="height:12px"></div>
+    <button type="button" id="cmpGo" style="width:100%;background:linear-gradient(90deg,#0891b2,#7c3aed 55%,#ff2a4d);color:#fff;border:0;border-radius:13px;padding:16px;font-size:18px;font-weight:900;letter-spacing:.03em;cursor:pointer;text-transform:uppercase">🚀 Campaign Start Karo — Videos Banao</button>
+    <div id="cmpStatus" style="font-size:15px;margin:12px 0"></div>
+    <div id="cmpResults"></div>
   </div>
 
   <div class="card">
@@ -373,6 +407,92 @@ $('go').onclick = async () => {
     }, 2000);
   } catch (e) { $('go').disabled = false; $('status').innerHTML = '<span class="err">Error: ' + e.message + '</span>'; }
 };
+
+// ---------- V4 Campaign Mode ----------
+let cmpBriefId = null;
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+function copyText(txt, btn) {
+  const done = () => { const o = btn.textContent; btn.textContent = '✅ Copied!'; setTimeout(() => btn.textContent = o, 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done).catch(() => { fallbackCopy(txt); done(); });
+  else { fallbackCopy(txt); done(); }
+}
+function fallbackCopy(txt) { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); }
+$('cmpReadBrief').onclick = async () => {
+  const url = $('cmpBriefUrl').value.trim(), text = $('cmpBriefText').value.trim();
+  if (!url && !text) { $('cmpBriefStatus').innerHTML = '<span class="err">Pehle brief ka link do — ya neeche brief text paste karo.</span>'; return; }
+  $('cmpReadBrief').disabled = true; $('cmpBriefStatus').textContent = 'Brief parha ja raha hai… requirements nikaali ja rahi hain.';
+  try {
+    const r = await fetch('/api/brief', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, text }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Brief read failed');
+    cmpBriefId = j.briefId; const b = j.brief;
+    if (b.driveUrl && !$('cmpDriveUrl').value) $('cmpDriveUrl').value = b.driveUrl;
+    const sel = $('cmpEditType'); sel.innerHTML = '';
+    (b.editTypes && b.editTypes.length ? b.editTypes : [{ title: 'Auto' }]).forEach((e, i) => { const o = document.createElement('option'); o.value = i; o.textContent = e.title || ('Edit Type ' + (i + 1)); sel.appendChild(o); });
+    const audios = (b.audios || []).map(a => esc(a.platform) + ': ' + esc(a.title || 'audio') + ' (start ' + (a.startSeconds || 0) + 's)').join('<br>');
+    $('cmpBriefBox').style.display = 'block';
+    $('cmpBriefBox').innerHTML = '<b style="color:#fff">' + esc(b.name || 'Campaign') + '</b>' +
+      (b.artist ? '<br>Artist: <b>' + esc(b.artist) + '</b>' : '') + (b.songTitle ? ' — ' + esc(b.songTitle) : '') +
+      (b.endDate ? '<br>Deadline: <b>' + esc(b.endDate) + '</b>' : '') + (b.payout != null && b.payout !== '' ? ' &nbsp;|&nbsp; Payout: $' + esc(b.payout) + '/1K views' : '') +
+      '<br>Hashtags: <b>' + esc((b.hashtags || []).join(' ')) + '</b>' + ((b.tags && b.tags.length) ? '<br>Tags: ' + esc(b.tags.join(' ')) : '') +
+      (audios ? '<br><br><b>Official Audio:</b><br>' + audios : '') +
+      (b.folderItems && b.folderItems.length ? '<br><br>Drive folder mein <b>' + b.folderItems.length + ' videos</b> mili hain — pehli ' + $('cmpCount').value + ' use hongi.' : '') +
+      (b.audioRule ? '<br><br>Audio rule: ' + esc(b.audioRule) : '') +
+      (b.doList && b.doList.length ? '<br>Do: ' + esc(b.doList.join(' • ')) : '');
+    $('cmpBriefStatus').innerHTML = '✅ Brief parh liya gaya. Ab neeche count check karke <b>Campaign Start</b> dabao.';
+  } catch (e) { $('cmpBriefStatus').innerHTML = '<span class="err">Brief error: ' + esc(e.message) + '</span> — link fail ho to brief ka text paste karke dobara try karo.'; }
+  $('cmpReadBrief').disabled = false;
+};
+function renderCampaign(camp) {
+  const box = $('cmpResults'); box.innerHTML = '';
+  (camp.items || []).forEach(it => {
+    const d = document.createElement('div');
+    d.style.cssText = 'background:#0a0e1a;border:1px solid #33265e;border-radius:14px;padding:16px;margin:14px 0';
+    let h = '<div style="font-weight:900;font-size:17px;color:#fff">Video ' + (it.index + 1) + '</div>';
+    h += '<div class="hint">Source: ' + esc(it.sourceName || '') + ' — Status: ' + esc(it.status) + '</div>';
+    if (it.status === 'error') h += '<div class="err" style="margin-top:8px">' + esc(it.error || '') + '</div>';
+    if (it.output) h += '<video controls style="width:100%;border-radius:12px;margin-top:10px" src="' + it.output + '"></video>' +
+      '<div style="margin-top:10px"><a class="dl" href="' + it.output + '">⬇️ Download Video ' + (it.index + 1) + '</a></div>';
+    if (it.music && (it.music.url || it.music.name)) {
+      h += '<div style="margin-top:14px"><b>🎵 Music — ' + esc(it.music.platform || '') + '</b><br>' + esc(it.music.name || '') + '<br>Timing: <b>' + esc(it.music.timing || '') + '</b> (audio yahan se start karna hai)</div>';
+      const all = (it.music.all && it.music.all.length ? it.music.all : [it.music]);
+      h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">';
+      all.forEach(a => { if (a.url) h += '<a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="display:inline-block;background:linear-gradient(90deg,#7c3aed,#ff2a4d);color:#fff;padding:10px 16px;border-radius:10px;text-decoration:none;font-weight:800">▶️ Open ' + esc(a.platform) + ' Audio</a>'; });
+      h += '</div>';
+    }
+    h += '<div style="margin-top:14px"><b>📌 Title</b></div><div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><div style="flex:1;background:#070a12;border:1px solid #33265e;border-radius:10px;padding:11px">' + esc(it.title) + '</div><button type="button" class="cmpCopy" data-txt="' + esc(it.title).replace(/"/g, '&quot;') + '" style="background:#171233;color:#e9d5ff;border:1px solid #4c1d95;border-radius:10px;padding:11px 14px;font-weight:800;cursor:pointer">📋 Copy</button></div>';
+    h += '<div style="margin-top:14px"><b>📝 Caption (ek hi block — copy karke seedha paste karo)</b></div><div style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><div style="flex:1;background:#070a12;border:1px solid #33265e;border-radius:10px;padding:11px">' + esc(it.captionBlock) + '</div><button type="button" class="cmpCopy" data-txt="' + esc(it.captionBlock).replace(/"/g, '&quot;') + '" style="background:#171233;color:#e9d5ff;border:1px solid #4c1d95;border-radius:10px;padding:11px 14px;font-weight:800;cursor:pointer">📋 Copy</button></div>';
+    d.innerHTML = h; box.appendChild(d);
+  });
+  box.querySelectorAll('.cmpCopy').forEach(b => b.addEventListener('click', () => copyText(b.dataset.txt, b)));
+}
+$('cmpGo').onclick = async () => {
+  const briefUrl = $('cmpBriefUrl').value.trim(), briefText = $('cmpBriefText').value.trim();
+  if (!cmpBriefId && !briefUrl && !briefText) { $('cmpStatus').innerHTML = '<span class="err">Pehle brief do — link paste karke "Read Brief" dabao, ya brief text paste karo.</span>'; return; }
+  const fd = new FormData();
+  if (cmpBriefId) fd.append('briefId', cmpBriefId); else { if (briefUrl) fd.append('briefUrl', briefUrl); if (briefText) fd.append('briefText', briefText); }
+  fd.append('driveUrl', $('cmpDriveUrl').value.trim());
+  fd.append('sourceUrl', $('cmpSourceUrl').value.trim());
+  fd.append('count', $('cmpCount').value); fd.append('duration', $('cmpDuration').value);
+  fd.append('platform', $('cmpPlatform').value); fd.append('editTypeIndex', $('cmpEditType').value);
+  if ($('cmpTemplate').value) fd.append('template', $('cmpTemplate').value);
+  const f = $('cmpFile').files[0]; if (f) fd.append('video', f);
+  $('cmpGo').disabled = true; $('cmpResults').innerHTML = ''; $('cmpStatus').textContent = 'Campaign shuru ho raha hai… brief parha ja raha hai aur videos download hongi.';
+  try {
+    const r = await fetch('/api/campaign', { method: 'POST', body: fd });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Campaign failed to start');
+    $('cmpStatus').textContent = 'Campaign chal raha hai: "' + (j.briefName || '') + '" — ' + j.count + ' videos ban rahi hain, ek ek karke neeche ayengi…';
+    const timer = setInterval(async () => {
+      try {
+        const cr = await fetch('/api/campaigns/' + j.campaignId); const camp = await cr.json();
+        const done = (camp.items || []).filter(x => x.status === 'done').length;
+        $('cmpStatus').textContent = 'Status: ' + camp.status + ' — ' + done + '/' + camp.count + ' videos ready' + (camp.sourceCount ? ' (folder mein kul ' + camp.sourceCount + ' videos mili)' : '');
+        renderCampaign(camp);
+        if (camp.status === 'done' || camp.status === 'error') { clearInterval(timer); $('cmpGo').disabled = false; if (camp.error) $('cmpStatus').innerHTML += '<br><span class="err">' + esc(camp.error) + '</span>'; }
+      } catch (e) {}
+    }, 3000);
+  } catch (e) { $('cmpGo').disabled = false; $('cmpStatus').innerHTML = '<span class="err">Error: ' + esc(e.message) + '</span>'; }
+};
+
 </script>
 </body>
 </html>
