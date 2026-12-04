@@ -106,14 +106,15 @@
 
   <div class="hero">
     <div class="hero-inner">
-      <h1 data-text="A4 AUTO EDITOR"><span class="a4">A4</span> AUTO EDITOR</h1>
+      <h1 data-text="A4CHAND AUTO EDITOR"><span class="a4">A4CHAND</span> AUTO EDITOR</h1>
     </div>
     <p class="term">root@a4:~# ./campaign_mode --brief + --drive = VIDEOS_READY ✓</p>
-    <p class="tag">Give a video — <b>upload it, paste a YouTube / Drive / any video link</b> — tap a <b>template</b> or flip the <b>effect switches</b>, write one prompt — get an <b>ULTRA</b> auto-edit: 3D effects, glitch visuals, spread-out motion, sound effects, animations &amp; <b>auto captions in your font &amp; color</b>.</p>
+    <p class="tag"><b>Brief link do, Drive link do — baaki saara kaam mera.</b> Hook, 3D cut, glitch, filters, animated multi-color text, official audio apply — sab kuch <b>brief ki requirement ke hisaab se</b>, bilkul ready-to-post videos ke saath.</p>
     <div class="badges">
       <span class="badge cyan">3D EFFECTS</span><span class="badge red">HORROR</span><span class="badge">GLITCH RGB</span>
       <span class="badge cyan">SPREAD OUT</span><span class="badge red">VELOCITY</span><span class="badge">AUTO SFX</span>
       <span class="badge cyan">YOUTUBE / DRIVE LINKS</span><span class="badge">AUTO CAPTIONS</span>
+      <span class="badge red">CAMPAIGN MODE</span><span class="badge cyan">MIN–MAX LENGTH</span><span class="badge">OFFICIAL AUDIO APPLY</span>
     </div>
   </div>
 
@@ -471,21 +472,21 @@ $('cmpReadBrief').onclick = async () => {
     if (b.driveUrl && !$('cmpDriveUrl').value) $('cmpDriveUrl').value = b.driveUrl;
     const sel = $('cmpEditType'); sel.innerHTML = '';
     (b.editTypes && b.editTypes.length ? b.editTypes : [{ title: 'Auto' }]).forEach((e, i) => { const o = document.createElement('option'); o.value = i; o.textContent = e.title || ('Edit Type ' + (i + 1)); sel.appendChild(o); });
-    const audios = (b.audios || []).map(a => esc(a.platform) + ': <a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:#22d3ee">' + esc(a.title || 'audio') + '</a> (start ' + (a.startSeconds || 0) + 's)').join('<br>');
+    const fmtW = s => { s = Math.max(0, Math.round(Number(s) || 0)); const m = Math.floor(s / 60), r = s % 60; return m > 0 ? (m + ' minute ' + r + ' second') : (r + ' second'); };
+    const audios = (b.audios || []).map(a => esc(a.platform) + ': <a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:#22d3ee">' + esc(a.title || 'audio') + '</a> — start: <b>' + fmtW(a.startSeconds) + ' se</b>').join('<br>');
     $('cmpBriefBox').style.display = 'block';
     $('cmpBriefBox').innerHTML = '<b style="color:#fff">' + esc(b.name || 'Campaign') + '</b>' +
       (b.artist ? '<br>Artist: <b>' + esc(b.artist) + '</b>' : '') + (b.songTitle ? ' — ' + esc(b.songTitle) : '') +
       (b.endDate ? '<br>Deadline: <b>' + esc(b.endDate) + '</b>' : '') + (b.payout != null && b.payout !== '' ? ' &nbsp;|&nbsp; Payout: $' + esc(b.payout) + '/1K views' : '') +
-      '<br>Hashtags: <b>' + esc((b.hashtags || []).join(' ')) + '</b>' + ((b.tags && b.tags.length) ? '<br>Tags: ' + esc(b.tags.join(' ')) : '') +
+      '<br>Hashtags: <b>' + esc((b.hashtags || []).join(' ')) + '</b>' + ((b.tags && b.tags.length) ? '<br>Tags: <b>' + esc(b.tags.join(' ')) + '</b>' : '<br>Tags: <span style="color:#7d8aa5">is brief mein koi tag nahi hai</span>') +
       (audios ? '<br><br><b>Official Audio:</b><br>' + audios : '') +
       (b.folderItems && b.folderItems.length ? '<br><br>Drive folder mein <b>' + b.folderItems.length + ' videos</b> mili hain — pehli ' + $('cmpCount').value + ' use hongi.' : '') +
       (b.audioRule ? '<br><br><b>Audio Rule:</b> ' + esc(b.audioRule) : '') +
-      (b.themes && b.themes.length ? '<br><br><b>Themes / Edit Types:</b> ' + esc(b.themes.join(' | ')) : '') +
-      (b.editTypes && b.editTypes.length ? '<br>' + b.editTypes.map((e, i) => '<br><b>Edit Type ' + (i + 1) + ': ' + esc(e.title) + '</b>' + ((e.howToMake && e.howToMake.length) ? '<br>' + e.howToMake.map(x => '• ' + esc(x)).join('<br>') : '') + (e.onScreen ? '<br>On-screen: ' + esc(e.onScreen) : '')).join('') : '') +
-      (b.doList && b.doList.length ? '<br><br><b>✅ DO:</b><br>' + b.doList.map(x => '• ' + esc(x)).join('<br>') : '') +
-      (b.dontList && b.dontList.length ? '<br><br><b>🚫 DO NOT:</b><br>' + b.dontList.map(x => '• ' + esc(x)).join('<br>') : '') +
-      (b.captionStarters && b.captionStarters.length ? '<br><br><b>Caption Starters:</b><br>' + b.captionStarters.map(x => '• ' + esc(x)).join('<br>') : '') +
-      (b.creativeThesis ? '<br><br><b>Creative Direction:</b> ' + esc(String(b.creativeThesis).slice(0, 600)) : '');
+      ((b.themes && b.themes.length) || (b.editTypes && b.editTypes.length) ? '<details style="margin-top:10px"><summary style="cursor:pointer;color:#f0abfc;font-weight:800">' + '🎬 Themes / Edit Types — dekhne ke liye click karo ▾</summary><div style="margin-top:6px">' + (b.themes && b.themes.length ? esc(b.themes.join(' | ')) : '') + (b.editTypes && b.editTypes.length ? b.editTypes.map((e, i) => '<br><br><b>Edit Type ' + (i + 1) + ': ' + esc(e.title) + '</b>' + ((e.howToMake && e.howToMake.length) ? '<br>' + e.howToMake.map(x => '• ' + esc(x)).join('<br>') : '') + (e.onScreen ? '<br>On-screen: ' + esc(e.onScreen) : '')).join('') : '') + '</div></details>' : '') +
+      (b.doList && b.doList.length ? '<details style="margin-top:10px"><summary style="cursor:pointer;color:#f0abfc;font-weight:800">' + '✅ DO — click karke dekho ▾</summary><div style="margin-top:6px">' + b.doList.map(x => '• ' + esc(x)).join('<br>') + '</div></details>' : '') +
+      (b.dontList && b.dontList.length ? '<details style="margin-top:10px"><summary style="cursor:pointer;color:#f0abfc;font-weight:800">' + '🚫 DO NOT — click karke dekho ▾</summary><div style="margin-top:6px">' + b.dontList.map(x => '• ' + esc(x)).join('<br>') + '</div></details>' : '') +
+      (b.captionStarters && b.captionStarters.length ? '<details style="margin-top:10px"><summary style="cursor:pointer;color:#f0abfc;font-weight:800">' + '📝 Caption Starters — click karke dekho ▾</summary><div style="margin-top:6px">' + b.captionStarters.map(x => '• ' + esc(x)).join('<br>') + '</div></details>' : '') +
+      (b.creativeThesis ? '<details style="margin-top:10px"><summary style="cursor:pointer;color:#f0abfc;font-weight:800">' + '🎨 Creative Direction — click karke dekho ▾</summary><div style="margin-top:6px">' + esc(String(b.creativeThesis).slice(0, 900)) + '</div></details>' : '');
     $('cmpBriefStatus').innerHTML = '✅ Brief parh liya gaya. Ab neeche count check karke <b>Campaign Start</b> dabao.';
   } catch (e) { $('cmpBriefStatus').innerHTML = '<span class="err">Brief error: ' + esc(e.message) + '</span> — link fail ho to brief ka text paste karke dobara try karo.'; }
   $('cmpReadBrief').disabled = false;

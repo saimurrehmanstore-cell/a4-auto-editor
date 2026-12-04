@@ -923,6 +923,7 @@ const briefs = new Map();       // briefId -> normalized brief
 const campaignJobs = new Map(); // campaignId -> campaign record
 
 function fmtTime(s) { s = Math.max(0, Math.round(Number(s) || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function fmtTimeWords(s) { s = Math.max(0, Math.round(Number(s) || 0)); const m = Math.floor(s / 60), r = s % 60; return m > 0 ? (m + ' minute ' + r + ' second') : (r + ' second'); }
 function fetchTextUrl(urlStr, maxBytes = 3 * 1024 * 1024, redirectsLeft = 5) {
   return new Promise(async (resolve, reject) => {
     let u; try { u = new URL(urlStr); await assertPublicUrl(u); } catch (e) { return reject(e); }
@@ -1068,7 +1069,7 @@ function buildPostingPack(brief, idx, itemName, duration, platformPref, editType
   const captionBlock = [captionBase, (brief.hashtags || []).join(' '), (brief.tags || []).join(' ')].filter(x => x && x.trim()).join(' ').replace(/\s+/g, ' ').trim();
   return {
     title, captionBlock,
-    music: audio ? { name: songName, platform: audio.platform, url: audio.url, startSeconds: start, endSeconds: end, timing: fmtTime(start) + ' – ' + fmtTime(end), all: picked.all } : { name: songName, platform: '', url: '', startSeconds: 0, endSeconds: duration, timing: fmtTime(0) + ' – ' + fmtTime(duration), all: [] },
+    music: audio ? { name: songName, platform: audio.platform, url: audio.url, startSeconds: start, endSeconds: end, timing: fmtTimeWords(start) + ' se lekar ' + fmtTimeWords(end) + ' tak (' + fmtTime(start) + ' – ' + fmtTime(end) + ')', all: picked.all } : { name: songName, platform: '', url: '', startSeconds: 0, endSeconds: duration, timing: fmtTimeWords(0) + ' se lekar ' + fmtTimeWords(duration) + ' tak (' + fmtTime(0) + ' – ' + fmtTime(duration) + ')', all: [] },
     onScreenText: songName,
   };
 }
